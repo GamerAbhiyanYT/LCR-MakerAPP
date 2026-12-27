@@ -117,7 +117,6 @@ $('undo').onclick=()=>{const h=hist.pop();if(h){L[h[0]].t=h[1];sel=h[0];draw()}}
 $('back').onclick=()=>au.currentTime=Math.max(0,au.currentTime-3);
 au.ontimeupdate=()=>{let c=-1,b=-1;L.forEach((l,i)=>{if(l.t!==null&&l.t<=au.currentTime&&l.t>b){b=l.t;c=i}});
 if(c===now)return;now=c;[...$('list').children].forEach((d,i)=>d.classList.toggle('now',i===c))};
-$('modelDownload').onclick=()=>{if(window.Android)Android.downloadModel();};
 const humanSize=n=>n>=0?(n/1048576).toFixed(1)+' MB':'';
 const modelKey=()=>$('modelChoice').value;
 $('modelDownload').onclick=()=>{if(window.Android)Android.downloadModel(modelKey());};
