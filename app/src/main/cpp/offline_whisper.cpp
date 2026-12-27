@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include <ctime>
+#include <cctype>
 #include <chrono>
 #include <sys/stat.h>
 #include <android/log.h>
@@ -90,6 +91,36 @@ static jbyteArray to_bytes(JNIEnv *env, const std::string &s) {
     return out;
 }
 
+// "*music*", "[Music]", "(applause)" and bare note symbols describe sound; they are not lyrics.
+static bool is_sound_label(const char *text) {
+    std::string s(text ? text : "");
+    const size_t first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return true;
+    s = s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
+    if ((s.front() == '*' && s.back() == '*') || (s.front() == '[' && s.back() == ']') ||
+        (s.front() == '(' && s.back() == ')')) return true;
+    for (size_t i = 0; i < s.size(); ) {
+        if (s.compare(i, 3, "\u266a") == 0 || s.compare(i, 3, "\u266b") == 0) i += 3;
+        else if (s[i] == ' ') i += 1;
+        else return false;
+    }
+    return true;
+}
+
+// Segment t0 is a coarse guess (often a whole second, and it can include the silence before the
+// line). The DTW time of the first spoken token is where the line is actually heard.
+static int64_t line_start(struct whisper_context *ctx, int i) {
+    const int count = whisper_full_n_tokens(ctx, i);
+    for (int j = 0; j < count; ++j) {
+        const whisper_token_data token = whisper_full_get_token_data(ctx, i, j);
+        if (token.id >= whisper_token_eot(ctx) || token.t_dtw < 0) continue;
+        for (const unsigned char *c = (const unsigned char *) whisper_full_get_token_text(ctx, i, j); c && *c; ++c) {
+            if (*c >= 0x80 || isalnum(*c)) return token.t_dtw;
+        }
+    }
+    return whisper_full_get_segment_t0(ctx, i);
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         JNIEnv *env, jclass, jstring model_path, jfloatArray audio, jstring language, jstring mode, jobject listener, jstring log_path) {
@@ -132,6 +163,11 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
 
     whisper_context_params cp = whisper_context_default_params();
     cp.use_gpu = false;
+    // Word-level alignment for line timestamps. whisper.cpp cannot combine it with flash attention.
+    cp.flash_attn = false;
+    cp.dtw_token_timestamps = true;
+    cp.dtw_aheads_preset = std::string(path).find("large-v3-turbo") != std::string::npos
+        ? WHISPER_AHEADS_LARGE_V3_TURBO : WHISPER_AHEADS_BASE;
     whisper_context *ctx = whisper_init_from_file_with_params(path, cp);
     std::string result;
     if (!ctx) {
@@ -183,11 +219,17 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         } else {
             const int count = whisper_full_n_segments(ctx);
             result = "{\"segments\":[";
+            int64_t previous = 0;
+            bool first_line = true;
             for (int i = 0; i < count; ++i) {
-                if (i) result += ",";
-                const int64_t start = whisper_full_get_segment_t0(ctx, i) * 10;
                 const char *txt = whisper_full_get_segment_text(ctx, i);
-                result += "{\"start\":" + std::to_string(start / 1000.0) +
+                if (is_sound_label(txt)) continue;
+                const int64_t t = std::max(previous, line_start(ctx, i));
+                previous = t;
+                diag("baris %d: t0=%.2f dtw=%.2f", i, whisper_full_get_segment_t0(ctx, i) / 100.0, t / 100.0);
+                if (!first_line) result += ",";
+                first_line = false;
+                result += "{\"start\":" + std::to_string(t / 100.0) +
                           ",\"text\":\"" + escape_json(txt) + "\"}";
             }
             result += "]}";
