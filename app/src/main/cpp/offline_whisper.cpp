@@ -1,6 +1,9 @@
 #include <jni.h>
 #include <string>
 #include <algorithm>
+#include <thread>
+#include <cstdio>
+#include <sys/stat.h>
 #include <android/log.h>
 #include "whisper.h"
 
@@ -55,21 +58,41 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         return env->NewStringUTF("{\"error\":\"Audio kosong atau model tidak tersedia\"}");
     }
 
+    struct stat model_stat {};
+    if (stat(path, &model_stat) != 0 || model_stat.st_size <= 0) {
+        __android_log_print(ANDROID_LOG_ERROR, "LRCWhisper", "Model file missing/unreadable: %s", path);
+        env->ReleaseFloatArrayElements(audio, samples, JNI_ABORT);
+        env->ReleaseStringUTFChars(model_path, path);
+        if (lang) env->ReleaseStringUTFChars(language, lang);
+        if (mode_text) env->ReleaseStringUTFChars(mode, mode_text);
+        return env->NewStringUTF("{\"error\":\"File model tidak ditemukan atau tidak bisa dibaca. Periksa unduhan model Turbo.\"}");
+    }
+    __android_log_print(ANDROID_LOG_INFO, "LRCWhisper", "Loading model: %s (%lld bytes)", path, (long long) model_stat.st_size);
+    FILE *probe = fopen(path, "rb");
+    char magic[4] = {0, 0, 0, 0};
+    size_t magic_read = probe ? fread(magic, 1, sizeof(magic), probe) : 0;
+    if (probe) fclose(probe);
+    __android_log_print(ANDROID_LOG_INFO, "LRCWhisper", "Model header bytes read: %zu", magic_read);
+
     whisper_context_params cp = whisper_context_default_params();
     cp.use_gpu = false;
     whisper_context *ctx = whisper_init_from_file_with_params(path, cp);
     std::string result;
     if (!ctx) {
-        result = "{\"error\":\"Model Whisper gagal dibuka\"}";
+        __android_log_print(ANDROID_LOG_ERROR, "LRCWhisper", "whisper_init_from_file failed; file size=%lld, header=%02x %02x %02x %02x",
+            (long long) model_stat.st_size, (unsigned char)magic[0], (unsigned char)magic[1], (unsigned char)magic[2], (unsigned char)magic[3]);
+        result = "{\"error\":\"Model Turbo ditemukan tetapi gagal dimuat oleh engine. Restart aplikasi; jika tetap gagal, file model mungkin rusak atau RAM tidak cukup.\"}";
     } else {
         whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-        p.n_threads = 4;
+        p.n_threads = std::max(2, std::min(6, (int) std::thread::hardware_concurrency()));
         p.translate = false;
-        p.no_context = true;
+        p.no_context = false;
         p.print_progress = false;
         p.print_realtime = false;
         p.print_timestamps = false;
         p.print_special = false;
+        p.suppress_blank = true;
+        p.temperature = 0.0f;
         p.token_timestamps = false;
         ProgressBridge progress{env, listener, nullptr, -1};
         if (listener) {
@@ -80,7 +103,7 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
             p.progress_callback_user_data = &progress;
         }
         p.language = (lang && std::string(lang) != "auto" && std::string(lang) != "") ? lang : "auto";
-        if (mode_text && std::string(mode_text) == "song") p.initial_prompt = "Transcribe the sung lyrics accurately. Preserve the original words and language.";
+        if (mode_text && std::string(mode_text) == "song") p.initial_prompt = "Transcribe the sung lyrics. Write only words that are clearly audible, preserve the original language, punctuation, repeated chorus lines, and natural line breaks. Do not describe music or sound effects.";
         if (listener && progress.method) {
             jstring stage = env->NewStringUTF("Mulai analisis AI");
             env->CallVoidMethod(listener, progress.method, 15, stage);
