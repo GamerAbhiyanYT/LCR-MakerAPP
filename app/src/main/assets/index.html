@@ -42,7 +42,8 @@ small{color:var(--muted)}label{font-size:13px;color:#b9c7dd}#follow{width:auto}
 <div class="card">
  <div class="eyebrow">02 · AI lokal</div><h2>Transkripsi otomatis</h2>
  <p><small>Model Whisper berjalan di perangkat. Unduh satu kali; audio tidak dikirim ke server.</small></p>
- <div class="row"><div style="flex:1;min-width:150px"><label for="modelChoice">Model AI</label><select id="modelChoice" style="width:100%"><option value="base">Whisper Base · 148 MB (ringan)</option><option value="turbo">Large-v3 Turbo Q5 · 574 MB (lebih kuat)</option></select></div></div><div class="row"><button id="modelDownload" class="secondary">Unduh model terpilih</button><span id="modelStatus">Memeriksa model...</span></div><small id="modelHelp">Base yang sudah terpasang tetap tersimpan. Turbo perlu diunduh satu kali secara terpisah.</small>
+ <div class="row"><div style="flex:1;min-width:150px"><label for="modelChoice">Model AI</label><select id="modelChoice" style="width:100%"><option value="base">Whisper Base · 148 MB (ringan)</option><option value="turbo">Large-v3 Turbo Q5 · 574 MB (lebih kuat)</option></select></div></div><div class="row"><button id="modelDownload" class="secondary">Unduh model terpilih</button><span id="modelStatus">Memeriksa model...</span></div><div class="row"><button id="modelImport" class="secondary">Impor model dari file (.bin)</button></div>
+ <small id="modelHelp">Base yang sudah terpasang tetap tersimpan. Turbo perlu diunduh satu kali secara terpisah.</small>
  <div id="modelDownloadProgress" hidden>
   <div class="progress-wrap"><div id="modelProgressFill" class="progress-fill"></div></div>
   <div class="progress-meta"><span id="modelProgressLabel">Mengunduh model...</span><span id="modelProgressPct">0%</span></div>
@@ -156,6 +157,9 @@ window.onOfflineResult=result=>{
  $('offlineProgressHint').textContent=a.length+' segmen teks berhasil dibuat. Periksa hasilnya.';
  say('Selesai! '+a.length+' segmen berhasil dibuat. Periksa teks dan timestamp.');
 };
+$('modelImport').onclick=()=>window.Android?Android.importModel(modelKey()):say('Impor hanya tersedia di aplikasi Android.');
+window.onImport=(key,message,done)=>{if(done&&modelKey()===key)window.onModelStatus(key,Android.getModelStatus(key));
+ if(modelKey()===key)$('modelStatus').textContent=message;say(message)};
 $('bLog').onclick=()=>window.Android?Android.exportLog():say('Log hanya tersedia di aplikasi Android.');
 $('offlineAi').onclick=()=>{
  if(!fileObj)return say('Pilih file audio terlebih dahulu.');

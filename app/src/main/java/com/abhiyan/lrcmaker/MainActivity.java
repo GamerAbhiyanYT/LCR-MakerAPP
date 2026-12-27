@@ -22,13 +22,16 @@ import android.webkit.*;
 import android.widget.Toast;
 import org.json.JSONObject;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Map;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
-    private static final int PICK = 1, SAVE = 2;
+    private static final int PICK = 1, SAVE = 2, IMPORT = 3;
     private static final String BASE_MODEL = "ggml-base.bin";
     private static final String BASE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
     private static final String TURBO_MODEL = "ggml-large-v3-turbo-q5_0.bin";
@@ -42,6 +45,8 @@ public class MainActivity extends Activity {
     private long downloadId = -1;
     private String activeModel = "base";
     private volatile boolean transcribing;
+    private volatile boolean importing;
+    private String importKey;
     private final Map<String, Long> downloadIds = new HashMap<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable downloadProgressTask = new Runnable() {
@@ -161,6 +166,8 @@ public class MainActivity extends Activity {
             if (uri != null) readInfo(uri); else info = "{}";
             chooser.onReceiveValue(uri == null ? null : new Uri[]{uri});
             chooser = null;
+        } else if (req == IMPORT) {
+            if (uri != null && importKey != null) importModel(importKey, uri);
         } else if (req == SAVE && uri != null && pending != null) {
             try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
                 out.write(pending.getBytes(StandardCharsets.UTF_8));
@@ -170,6 +177,56 @@ public class MainActivity extends Activity {
             }
         }
         super.onActivityResult(req, res, data);
+    }
+
+    // Copies into a temporary file first, so an existing model is only replaced by a verified one.
+    private void importModel(String key, Uri source) {
+        importing = true;
+        sendImport(key, "Menyalin model... 0%", false);
+        new Thread(() -> {
+            File part = new File(modelFile(key).getPath() + ".part");
+            String message;
+            boolean ok = false;
+            try (InputStream in = getContentResolver().openInputStream(source);
+                 OutputStream out = new FileOutputStream(part)) {
+                boolean turbo = "turbo".equals(key);
+                long expected = turbo ? 574_041_195L : 147_951_465L;
+                byte[] buffer = new byte[1 << 20];
+                long total = 0;
+                int n, shown = 0;
+                boolean header = false;
+                while ((n = in.read(buffer)) > 0) {
+                    if (!header) {
+                        // ggml files start with the bytes "lmgg"
+                        if (n < 4 || buffer[0] != 'l' || buffer[1] != 'm' || buffer[2] != 'g' || buffer[3] != 'g')
+                            throw new IOException("Bukan file model Whisper (.bin)");
+                        header = true;
+                    }
+                    out.write(buffer, 0, n);
+                    total += n;
+                    if (total > expected + 5_000_000L) throw new IOException("File terlalu besar untuk model yang dipilih");
+                    int percent = (int) Math.min(99, total * 100 / expected);
+                    if (percent >= shown + 5) { shown = percent; sendImport(key, "Menyalin model... " + percent + "%", false); }
+                }
+                out.close();
+                boolean sizeOk = turbo ? total == expected : total > 145_000_000L && total < 150_000_000L;
+                if (!sizeOk) throw new IOException("Ukuran file tidak cocok (" + total + " byte). Pilih model yang sesuai dan pastikan unduhannya lengkap");
+                if (!part.renameTo(modelFile(key))) throw new IOException("Gagal memindahkan file model");
+                ok = true;
+                message = "Model berhasil diimpor";
+            } catch (Exception e) {
+                message = "Impor gagal: " + e.getMessage();
+            } finally {
+                importing = false;
+                if (part.exists()) part.delete();
+            }
+            DiagLog.add(this, "impor model " + key + ": " + message);
+            sendImport(key, message, ok);
+        }, "model-import").start();
+    }
+
+    private void sendImport(String key, String message, boolean done) {
+        sendJs("window.onImport && window.onImport(" + JSONObject.quote(key) + "," + JSONObject.quote(message) + "," + done + ")");
     }
 
     private String appVersion() {
@@ -239,6 +296,10 @@ public class MainActivity extends Activity {
                 return;
             }
             if (transcribing) return;
+            if (importing) {
+                sendJs("window.onOfflineResult && window.onOfflineResult({error:'Tunggu impor model selesai'})");
+                return;
+            }
             transcribing = true;
             runOnUiThread(() -> getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
             DiagLog.trim(MainActivity.this);
@@ -265,6 +326,20 @@ public class MainActivity extends Activity {
             }, "offline-whisper");
             worker.start();
             startHeartbeat(worker);
+        }
+
+        @JavascriptInterface public void importModel(String key) {
+            runOnUiThread(() -> {
+                if (importing || transcribing || "downloading".equals(modelStatus(key))) {
+                    sendImport(key, "Tunggu proses yang sedang berjalan selesai", false);
+                    return;
+                }
+                importKey = key;
+                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                startActivityForResult(i, IMPORT);
+            });
         }
 
         @JavascriptInterface public void exportLog() {
