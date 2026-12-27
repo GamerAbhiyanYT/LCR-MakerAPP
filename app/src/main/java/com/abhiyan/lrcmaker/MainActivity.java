@@ -11,6 +11,8 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.webkit.*;
 import android.widget.Toast;
 import org.json.JSONObject;
@@ -29,11 +31,25 @@ public class MainActivity extends Activity {
     private volatile String info = "{}";
     private DownloadManager dm;
     private long downloadId = -1;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable downloadProgressTask = new Runnable() {
+        @Override public void run() {
+            if (downloadId > 0 && "downloading".equals(modelStatus())) {
+                sendJs("window.onModelProgress && window.onModelProgress(" + downloadProgressJson() + ")");
+                handler.postDelayed(this, 500);
+            }
+        }
+    };
 
     private final BroadcastReceiver downloadReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
             if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) == downloadId) {
-                runOnUiThread(() -> sendJs("window.onModelStatus && window.onModelStatus(" + JSONObject.quote(modelStatus()) + ")"));
+                runOnUiThread(() -> {
+                    String status = modelStatus();
+                    if ("ready".equals(status)) sendJs("window.onModelStatus && window.onModelStatus('success')");
+                    else sendJs("window.onModelStatus && window.onModelStatus('failed')");
+                    handler.removeCallbacks(downloadProgressTask);
+                });
             }
         }
     };
@@ -82,6 +98,22 @@ public class MainActivity extends Activity {
         return "missing";
     }
 
+    private String downloadProgressJson() {
+        JSONObject o = new JSONObject();
+        if (downloadId <= 0) return "{\"percent\":0,\"downloaded\":0,\"total\":0}";
+        DownloadManager.Query q = new DownloadManager.Query().setFilterById(downloadId);
+        try (Cursor c = dm.query(q)) {
+            if (c != null && c.moveToFirst()) {
+                long got = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                long total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                o.put("downloaded", Math.max(0, got));
+                o.put("total", Math.max(0, total));
+                o.put("percent", total > 0 ? Math.min(100, got * 100 / total) : 0);
+            }
+        } catch (Exception ignored) {}
+        return o.toString();
+    }
+
     private void readInfo(Uri uri) {
         JSONObject o = new JSONObject();
         MediaMetadataRetriever m = new MediaMetadataRetriever();
@@ -120,6 +152,7 @@ public class MainActivity extends Activity {
     public class Bridge {
         @JavascriptInterface public String getModelStatus() { return modelStatus(); }
         @JavascriptInterface public String getInfo() { return info; }
+        @JavascriptInterface public String getDownloadProgress() { return downloadProgressJson(); }
 
         @JavascriptInterface public void downloadModel() {
             runOnUiThread(() -> {
@@ -137,6 +170,8 @@ public class MainActivity extends Activity {
                     r.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, MODEL);
                     downloadId = dm.enqueue(r);
                     sendJs("window.onModelStatus && window.onModelStatus('downloading')");
+                    handler.removeCallbacks(downloadProgressTask);
+                    handler.post(downloadProgressTask);
                 } catch (Exception e) {
                     sendJs("window.onModelStatus && window.onModelStatus('failed')");
                 }
@@ -155,7 +190,8 @@ public class MainActivity extends Activity {
             }
             new Thread(() -> {
                 try {
-                    String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile().getAbsolutePath(), language, mode);
+                    String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile().getAbsolutePath(), language, mode,
+                        (percent, stage) -> sendJs("window.onOfflineProgress && window.onOfflineProgress(" + percent + "," + JSONObject.quote(stage) + ")"));
                     JSONObject data = new JSONObject(result);
                     data.put("mode", mode);
                     sendJs("window.onOfflineResult && window.onOfflineResult(" + data.toString() + ")");
@@ -182,6 +218,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause() { super.onPause(); if (web != null) web.onPause(); }
     @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
     @Override protected void onDestroy() {
+        handler.removeCallbacks(downloadProgressTask);
         try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) {}
         if (web != null) web.destroy();
         super.onDestroy();
