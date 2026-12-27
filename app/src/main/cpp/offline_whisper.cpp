@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <string>
 #include <algorithm>
+#include <atomic>
 #include <thread>
 #include <cstdio>
 #include <cstdarg>
@@ -36,39 +37,6 @@ static void whisper_log(enum ggml_log_level, const char *text, void *) {
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
     if (!line.empty()) diag("%s", line.c_str());
 }
-static bool on_encoder_begin(struct whisper_context *, struct whisper_state *, void *) {
-    diag("encoder: mulai jendela audio");
-    return true;
-}
-static void on_logits(struct whisper_context *, struct whisper_state *, const whisper_token_data *,
-                      int n_tokens, float *, void *) {
-    if (n_tokens == 0) diag("decoder: percobaan decode baru");
-    else if (n_tokens % 50 == 0) diag("decoder: %d token", n_tokens);
-}
-static void on_segment(struct whisper_context *, struct whisper_state *state, int n_new, void *) {
-    diag("decoder: +%d segmen, total %d", n_new, whisper_full_n_segments_from_state(state));
-}
-
-struct ProgressBridge {
-    JNIEnv *env;
-    jobject listener;
-    jmethodID method;
-    int last;
-};
-static void whisper_progress(struct whisper_context *, struct whisper_state *, int progress, void * user_data) {
-    ProgressBridge *bridge = static_cast<ProgressBridge *>(user_data);
-    if (!bridge || !bridge->listener || !bridge->method) return;
-    int mapped = 15 + (progress * 85 / 100);
-    if (mapped < bridge->last) mapped = bridge->last;
-    if (mapped == bridge->last) { diag("progress whisper=%d%%", progress); return; }
-    diag("progress whisper=%d%%", progress);
-    bridge->last = mapped;
-    jstring stage = bridge->env->NewStringUTF("Mengenali suara");
-    bridge->env->CallVoidMethod(bridge->listener, bridge->method, mapped, stage);
-    bridge->env->DeleteLocalRef(stage);
-    if (bridge->env->ExceptionCheck()) bridge->env->ExceptionClear();
-}
-
 static std::string escape_json(const char *s) {
     std::string out;
     for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; ++p) {
@@ -81,14 +49,6 @@ static std::string escape_json(const char *s) {
             default: if (*p >= 0x20) out += (char)*p;
         }
     }
-    return out;
-}
-
-// NewStringUTF expects Modified UTF-8 and aborts on emoji or split characters from Whisper,
-// so results go back as raw bytes and Java decodes them.
-static jbyteArray to_bytes(JNIEnv *env, const std::string &s) {
-    jbyteArray out = env->NewByteArray((jsize) s.size());
-    if (out) env->SetByteArrayRegion(out, 0, (jsize) s.size(), reinterpret_cast<const jbyte *>(s.data()));
     return out;
 }
 
@@ -120,6 +80,85 @@ static int64_t line_start(struct whisper_context *ctx, int i) {
         }
     }
     return whisper_full_get_segment_t0(ctx, i);
+}
+
+// Where the singing of a segment ends. Without DTW this is Whisper's own, looser, end time.
+static int64_t line_end(struct whisper_context *ctx, int i) {
+    for (int j = whisper_full_n_tokens(ctx, i) - 1; j >= 0; --j) {
+        const whisper_token_data token = whisper_full_get_token_data(ctx, i, j);
+        if (token.id >= whisper_token_eot(ctx) || token.t_dtw < 0) continue;
+        return token.t_dtw + 100;  // t_dtw marks where the last word begins
+    }
+    return whisper_full_get_segment_t1(ctx, i);
+}
+
+static std::string line_json(int64_t t, const char *text) {
+    return "{\"start\":" + std::to_string(t / 100.0) + ",\"text\":\"" + escape_json(text) + "\"}";
+}
+
+static std::atomic<bool> g_cancel{false};
+static bool on_abort(void *) { return g_cancel.load(); }
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_abhiyan_lrcmaker_OfflineWhisper_setCancelNative(JNIEnv *, jclass, jboolean cancel) {
+    g_cancel.store(cancel);
+}
+
+static bool on_encoder_begin(struct whisper_context *, struct whisper_state *, void *) {
+    diag("encoder: mulai jendela audio");
+    return true;
+}
+static void on_logits(struct whisper_context *, struct whisper_state *, const whisper_token_data *,
+                      int n_tokens, float *, void *) {
+    if (n_tokens == 0) diag("decoder: percobaan decode baru");
+    else if (n_tokens % 50 == 0) diag("decoder: %d token", n_tokens);
+}
+struct ProgressBridge {
+    JNIEnv *env;
+    jobject listener;
+    jmethodID method;
+    jmethodID line;
+    int last;
+};
+
+// Sends each recognised line to the screen as soon as its 30 second window is finished.
+static void on_segment(struct whisper_context *ctx, struct whisper_state *, int n_new, void *user_data) {
+    const int total = whisper_full_n_segments(ctx);
+    diag("decoder: +%d segmen, total %d", n_new, total);
+    ProgressBridge *bridge = static_cast<ProgressBridge *>(user_data);
+    if (!bridge || !bridge->listener || !bridge->line) return;
+    for (int i = std::max(0, total - n_new); i < total; ++i) {
+        const char *txt = whisper_full_get_segment_text(ctx, i);
+        if (is_sound_label(txt)) continue;
+        const std::string json = line_json(line_start(ctx, i), txt);
+        jbyteArray bytes = bridge->env->NewByteArray((jsize) json.size());
+        if (!bytes) return;
+        bridge->env->SetByteArrayRegion(bytes, 0, (jsize) json.size(), reinterpret_cast<const jbyte *>(json.data()));
+        bridge->env->CallVoidMethod(bridge->listener, bridge->line, bytes);
+        bridge->env->DeleteLocalRef(bytes);
+        if (bridge->env->ExceptionCheck()) bridge->env->ExceptionClear();
+    }
+}
+static void whisper_progress(struct whisper_context *, struct whisper_state *, int progress, void * user_data) {
+    ProgressBridge *bridge = static_cast<ProgressBridge *>(user_data);
+    if (!bridge || !bridge->listener || !bridge->method) return;
+    int mapped = 15 + (std::min(progress, 100) * 85 / 100);
+    if (mapped < bridge->last) mapped = bridge->last;
+    if (mapped == bridge->last) { diag("progress whisper=%d%%", progress); return; }
+    diag("progress whisper=%d%%", progress);
+    bridge->last = mapped;
+    jstring stage = bridge->env->NewStringUTF("Mengenali suara");
+    bridge->env->CallVoidMethod(bridge->listener, bridge->method, mapped, stage);
+    bridge->env->DeleteLocalRef(stage);
+    if (bridge->env->ExceptionCheck()) bridge->env->ExceptionClear();
+}
+
+// NewStringUTF expects Modified UTF-8 and aborts on emoji or split characters from Whisper,
+// so results go back as raw bytes and Java decodes them.
+static jbyteArray to_bytes(JNIEnv *env, const std::string &s) {
+    jbyteArray out = env->NewByteArray((jsize) s.size());
+    if (out) env->SetByteArrayRegion(out, 0, (jsize) s.size(), reinterpret_cast<const jbyte *>(s.data()));
+    return out;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -203,10 +242,11 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         p.suppress_blank = true;
         p.temperature = 0.0f;
         p.token_timestamps = false;
-        ProgressBridge progress{env, listener, nullptr, -1};
+        ProgressBridge progress{env, listener, nullptr, nullptr, -1};
         if (listener) {
             jclass cls = env->GetObjectClass(listener);
             progress.method = env->GetMethodID(cls, "onProgress", "(ILjava/lang/String;)V");
+            progress.line = env->GetMethodID(cls, "onLine", "([B)V");
             env->DeleteLocalRef(cls);
             p.progress_callback = whisper_progress;
             p.progress_callback_user_data = &progress;
@@ -221,6 +261,8 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         p.encoder_begin_callback = on_encoder_begin;
         p.logits_filter_callback = on_logits;
         p.new_segment_callback = on_segment;
+        p.new_segment_callback_user_data = &progress;
+        p.abort_callback = on_abort;
         diag("whisper_full mulai: samples=%d (%.1f dtk) thread=%d core=%u bahasa=%s",
              (int) n, n / 16000.0, p.n_threads, std::thread::hardware_concurrency(), p.language);
         diag("%s", whisper_print_system_info());
@@ -230,24 +272,36 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
              std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
              whisper_full_n_segments(ctx));
         whisper_print_timings(ctx);
-        if (rc != 0) {
+        if (g_cancel.load()) {
+            result = "{\"error\":\"Proses dibatalkan\"}";
+        } else if (rc != 0) {
             result = "{\"error\":\"Transkripsi gagal diproses\"}";
         } else {
             const int count = whisper_full_n_segments(ctx);
+            // A long stretch without words is shown as notes until the next line starts.
+            const int64_t audio_end = (int64_t) n / 160;
+            const char *notes = "\u266a\u266a\u266a";
             result = "{\"segments\":[";
-            int64_t previous = 0;
+            int64_t previous = 0, sung_until = 0;
             bool first_line = true;
+            auto add = [&](int64_t t, const char *text) {
+                if (!first_line) result += ",";
+                first_line = false;
+                result += line_json(t, text);
+            };
             for (int i = 0; i < count; ++i) {
                 const char *txt = whisper_full_get_segment_text(ctx, i);
                 if (is_sound_label(txt)) continue;
                 const int64_t t = std::max(previous, line_start(ctx, i));
                 previous = t;
-                diag("baris %d: t0=%.2f dtw=%.2f", i, whisper_full_get_segment_t0(ctx, i) / 100.0, t / 100.0);
-                if (!first_line) result += ",";
-                first_line = false;
-                result += "{\"start\":" + std::to_string(t / 100.0) +
-                          ",\"text\":\"" + escape_json(txt) + "\"}";
+                if (first_line && t >= 500) add(0, notes);
+                else if (!first_line && t - sung_until >= 800) add(sung_until, notes);
+                diag("baris %d: t0=%.2f mulai=%.2f akhir=%.2f", i, whisper_full_get_segment_t0(ctx, i) / 100.0,
+                     t / 100.0, line_end(ctx, i) / 100.0);
+                add(t, txt);
+                sung_until = std::max(t, line_end(ctx, i));
             }
+            if (!first_line && audio_end - sung_until >= 800) add(sung_until, notes);
             result += "]}";
         }
         whisper_free(ctx);

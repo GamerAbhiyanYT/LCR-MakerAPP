@@ -13,7 +13,20 @@ public final class OfflineWhisper {
     static { System.loadLibrary("lrc_whisper"); }
     private OfflineWhisper() {}
 
-    public interface ProgressListener { void onProgress(int percent, String stage); }
+    public interface ProgressListener {
+        void onProgress(int percent, String stage);
+        /** One recognised line as UTF-8 JSON, sent while transcription is still running. */
+        void onLine(byte[] json);
+    }
+
+    private static volatile boolean cancelled;
+    private static native void setCancelNative(boolean cancel);
+
+    /** Call with false before starting, true to stop the running transcription. */
+    static void setCancelled(boolean cancel) {
+        cancelled = cancel;
+        setCancelNative(cancel);
+    }
 
     private static native byte[] transcribeNative(String modelPath, float[] audio, String language, String mode, ProgressListener listener, String logPath,
                                                   String libDir, boolean preciseTime);
@@ -44,6 +57,7 @@ public final class OfflineWhisper {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         try {
             while (!outputDone) {
+                if (cancelled) throw new IllegalStateException("Proses dibatalkan");
                 if (!inputDone) {
                     int in = codec.dequeueInputBuffer(10000);
                     if (in >= 0) {

@@ -324,14 +324,25 @@ public class MainActivity extends Activity {
             DiagLog.add(MainActivity.this, "=== mulai: app " + appVersion() + ", " + Build.MANUFACTURER + " " + Build.MODEL
                     + ", Android " + Build.VERSION.RELEASE + ", abi " + Build.SUPPORTED_ABIS[0]
                     + ", model " + modelKey + " (" + modelFile(modelKey).length() + " byte), mode " + mode + ", bahasa " + language + ", waktu presisi " + preciseTime);
+            OfflineWhisper.setCancelled(false);
+            TranscriptionService.reset(MainActivity.this);
             startKeepAlive();
             final Thread worker = new Thread(() -> {
                 try {
                     String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile(modelKey).getAbsolutePath(), language, mode, preciseTime,
-                        (percent, stage) -> sendJs("window.onOfflineProgress && window.onOfflineProgress(" + percent + "," + JSONObject.quote(stage) + ")"));
+                        new OfflineWhisper.ProgressListener() {
+                            @Override public void onProgress(int percent, String stage) {
+                                TranscriptionService.update(MainActivity.this, percent);
+                                sendJs("window.onOfflineProgress && window.onOfflineProgress(" + percent + "," + JSONObject.quote(stage) + ")");
+                            }
+                            @Override public void onLine(byte[] json) {
+                                sendJs("window.onOfflineLine && window.onOfflineLine(" + new String(json, java.nio.charset.StandardCharsets.UTF_8) + ")");
+                            }
+                        });
                     JSONObject data = new JSONObject(result);
                     data.put("mode", mode);
                     DiagLog.add(MainActivity.this, data.has("error") ? "hasil: error " + data.optString("error") : "hasil: sukses");
+                    TranscriptionService.done(MainActivity.this, data.has("error") ? data.optString("error") : "Lirik selesai dibuat. Ketuk untuk memeriksa.");
                     sendJs("window.onOfflineResult && window.onOfflineResult(" + data.toString() + ")");
                 } catch (Throwable e) {
                     DiagLog.add(MainActivity.this, "exception: " + android.util.Log.getStackTraceString(e));
@@ -346,6 +357,12 @@ public class MainActivity extends Activity {
             }, "offline-whisper");
             worker.start();
             startHeartbeat(worker);
+        }
+
+        @JavascriptInterface public void cancelTranscription() {
+            if (!transcribing) return;
+            DiagLog.add(MainActivity.this, "dibatalkan pengguna");
+            OfflineWhisper.setCancelled(true);
         }
 
         @JavascriptInterface public void importModel(String key) {

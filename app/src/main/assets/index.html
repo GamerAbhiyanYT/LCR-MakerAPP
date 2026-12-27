@@ -58,6 +58,9 @@ small{color:var(--muted)}label{font-size:13px;color:#b9c7dd}#follow{width:auto}
   <div class="progress-meta"><strong id="offlineProgressStage">Menyiapkan audio...</strong><strong id="offlineProgressPct">0%</strong></div>
   <div class="progress-wrap"><div id="offlineProgressFill" class="progress-fill"></div></div>
   <small id="offlineProgressHint">Proses berjalan sepenuhnya di perangkat.</small>
+  <div><small id="offlineTime"></small></div>
+  <div id="liveLines" style="max-height:180px;overflow:auto;margin-top:8px"></div>
+  <button id="aiCancel" class="quiet" style="width:100%;margin-top:8px">Batalkan proses</button>
  </div>
  <button id="bLog" class="quiet" style="width:100%;margin-top:10px">Ekspor log diagnostik</button>
  <p><small>Deteksi nyanyian bersifat perkiraan. Periksa kembali hasil dan timestamp sebelum ekspor.</small></p>
@@ -140,7 +143,18 @@ window.onModelProgress=p=>{
  $('modelProgressPct').textContent=(p.percent||0)+'%';
  $('modelProgressLabel').textContent=humanSize(p.downloaded||0)+' / '+(p.total>0?humanSize(p.total):'...');
 };
+let aiStart=0,aiFirst=0,aiPct=0,aiTimer=0;
+const clock=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+function aiTick(){const now=Date.now();let t='Berjalan '+clock((now-aiStart)/1000);
+ // The estimate needs at least one finished window, measured from the start of recognition.
+ if(aiFirst&&aiPct>15&&aiPct<100){const left=(now-aiFirst)/1000*(100-aiPct)/(aiPct-15)-(now-aiLast)/1000;t+=' · perkiraan sisa '+(left>30?'±'+clock(left):'sebentar lagi')}
+ $('offlineTime').textContent=t}
+let aiLast=0;
+function aiStop(){clearInterval(aiTimer);$('aiCancel').hidden=true}
+window.onOfflineLine=l=>{const d=el('div','['+fmt(l.start)+'] '+l.text.trim());$('liveLines').append(d);$('liveLines').scrollTop=$('liveLines').scrollHeight};
 window.onOfflineProgress=(percent,stage)=>{
+ if(percent>=15&&!aiFirst)aiFirst=Date.now();
+ if(percent!==aiPct){aiPct=percent;aiLast=Date.now()}
  $('offlineProgress').hidden=false;
  $('offlineProgressFill').style.width=Math.max(0,Math.min(100,percent))+'%';
  $('offlineProgressPct').textContent=percent+'%';
@@ -148,7 +162,7 @@ window.onOfflineProgress=(percent,stage)=>{
  $('offlineProgressHint').textContent=percent<15?'Membaca dan menyiapkan audio di perangkat...':'AI sedang mengenali kata-kata dari audio...';
 };
 window.onOfflineResult=result=>{
- $('offlineAi').disabled=false;
+ $('offlineAi').disabled=false;aiStop();
  if(result.error){$('offlineProgress').hidden=true;say('AI: '+result.error);return;}
  const a=(result.segments||[]).map(g=>({s:(g.text||'').trim(),t:Number(g.start)||0})).filter(x=>x.s);
  if(!a.length){$('offlineProgress').hidden=true;say('Tidak ada teks yang terdeteksi.');return;}
@@ -161,12 +175,14 @@ window.onOfflineResult=result=>{
 $('modelImport').onclick=()=>window.Android?Android.importModel(modelKey()):say('Impor hanya tersedia di aplikasi Android.');
 window.onImport=(key,message,done)=>{if(done&&modelKey()===key)window.onModelStatus(key,Android.getModelStatus(key));
  if(modelKey()===key)$('modelStatus').textContent=message;say(message)};
+$('aiCancel').onclick=()=>{if(window.Android&&confirm('Batalkan proses transkripsi?')){$('aiCancel').disabled=true;say('Membatalkan...');Android.cancelTranscription()}};
 $('bLog').onclick=()=>window.Android?Android.exportLog():say('Log hanya tersedia di aplikasi Android.');
 $('offlineAi').onclick=()=>{
  if(!fileObj)return say('Pilih file audio terlebih dahulu.');
  if(!window.Android)return say('Fitur AI offline hanya tersedia di aplikasi Android.');
  if(Android.getModelStatus(modelKey())!=='ready'){say('Unduh model AI terlebih dahulu.');return;}
  $('offlineAi').disabled=true;$('offlineProgress').hidden=false;
+ aiStart=Date.now();aiFirst=0;aiPct=0;aiLast=aiStart;$('liveLines').textContent='';$('aiCancel').hidden=false;$('aiCancel').disabled=false;clearInterval(aiTimer);aiTimer=setInterval(aiTick,1000);aiTick();
  $('offlineProgressFill').style.width='0%';$('offlineProgressPct').textContent='0%';$('offlineProgressStage').textContent='Menyiapkan audio...';
  say('Memproses audio di perangkat. Jangan tutup aplikasi selama proses berlangsung.');
  Android.startOfflineTranscription(modelKey(),$('aiMode').value,$('offlineLang').value,$('precise').checked);
