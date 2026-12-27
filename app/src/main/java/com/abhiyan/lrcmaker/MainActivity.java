@@ -359,6 +359,10 @@ public class MainActivity extends Activity {
             startHeartbeat(worker);
         }
 
+        @JavascriptInterface public void setLoad(int level) {
+            if (!transcribing) OfflineWhisper.setLoad(level);
+        }
+
         @JavascriptInterface public void cancelTranscription() {
             if (!transcribing) return;
             DiagLog.add(MainActivity.this, "dibatalkan pengguna");

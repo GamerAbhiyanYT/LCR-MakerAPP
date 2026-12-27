@@ -21,6 +21,14 @@ public final class OfflineWhisper {
 
     private static volatile boolean cancelled;
     private static native void setCancelNative(boolean cancel);
+    private static native void setLoadNative(int threads, int nice);
+
+    /** 0 = light, 1 = balanced, 2 = full speed. */
+    static void setLoad(int level) {
+        if (level <= 0) setLoadNative(2, 10);
+        else if (level == 1) setLoadNative(4, 5);
+        else setLoadNative(6, 0);
+    }
 
     /** Call with false before starting, true to stop the running transcription. */
     static void setCancelled(boolean cancel) {

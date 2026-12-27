@@ -9,6 +9,7 @@
 #include <cctype>
 #include <chrono>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <android/log.h>
 #include "whisper.h"
 #include "ggml-backend.h"
@@ -98,6 +99,16 @@ static std::string line_json(int64_t t, const char *text) {
 
 static std::atomic<bool> g_cancel{false};
 static bool on_abort(void *) { return g_cancel.load(); }
+
+// How much of the phone Whisper may take. Fewer threads and a lower priority keep the screen responsive.
+static std::atomic<int> g_threads{4};
+static std::atomic<int> g_nice{5};
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_abhiyan_lrcmaker_OfflineWhisper_setLoadNative(JNIEnv *, jclass, jint threads, jint nice_value) {
+    g_threads.store(threads);
+    g_nice.store(nice_value);
+}
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_abhiyan_lrcmaker_OfflineWhisper_setCancelNative(JNIEnv *, jclass, jboolean cancel) {
@@ -231,7 +242,10 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         result = "{\"error\":\"Model Turbo ditemukan tetapi gagal dimuat oleh engine. Restart aplikasi; jika tetap gagal, file model mungkin rusak atau RAM tidak cukup.\"}";
     } else {
         whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
-        p.n_threads = std::max(2, std::min(6, (int) std::thread::hardware_concurrency()));
+        p.n_threads = std::max(2, std::min(g_threads.load(), (int) std::thread::hardware_concurrency()));
+        // Applies to this worker thread; the threads Whisper starts from it inherit the value.
+        if (setpriority(PRIO_PROCESS, 0, g_nice.load()) != 0) diag("prioritas thread tidak bisa diubah");
+        diag("beban: thread=%d nice=%d", p.n_threads, g_nice.load());
         p.translate = false;
         // Feeding the previous window's text back in makes one bad line repeat for the rest of a song.
         p.no_context = true;
