@@ -1,0 +1,79 @@
+#include <jni.h>
+#include <string>
+#include <algorithm>
+#include <android/log.h>
+#include "whisper.h"
+
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "LRCWhisper", __VA_ARGS__)
+
+static std::string escape_json(const char *s) {
+    std::string out;
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; ++p) {
+        switch (*p) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default: if (*p >= 0x20) out += (char)*p;
+        }
+    }
+    return out;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
+        JNIEnv *env, jclass, jstring model_path, jfloatArray audio, jstring language, jstring mode) {
+    const char *path = env->GetStringUTFChars(model_path, nullptr);
+    const char *lang = language ? env->GetStringUTFChars(language, nullptr) : nullptr;
+    const char *mode_text = mode ? env->GetStringUTFChars(mode, nullptr) : nullptr;
+    jsize n = env->GetArrayLength(audio);
+    jfloat *samples = env->GetFloatArrayElements(audio, nullptr);
+    if (!path || !samples || n <= 0) {
+        if (path) env->ReleaseStringUTFChars(model_path, path);
+        if (lang) env->ReleaseStringUTFChars(language, lang);
+        if (mode_text) env->ReleaseStringUTFChars(mode, mode_text);
+        return env->NewStringUTF("{\"error\":\"Audio kosong atau model tidak tersedia\"}");
+    }
+
+    whisper_context_params cp = whisper_context_default_params();
+    cp.use_gpu = false;
+    whisper_context *ctx = whisper_init_from_file_with_params(path, cp);
+    std::string result;
+    if (!ctx) {
+        result = "{\"error\":\"Model Whisper gagal dibuka\"}";
+    } else {
+        whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+        p.n_threads = 4;
+        p.translate = false;
+        p.no_context = true;
+        p.print_progress = false;
+        p.print_realtime = false;
+        p.print_timestamps = false;
+        p.print_special = false;
+        p.token_timestamps = false;
+        p.language = (lang && std::string(lang) != "auto" && std::string(lang) != "") ? lang : "auto";
+        if (mode_text && std::string(mode_text) == "song") p.initial_prompt = "Transcribe the sung lyrics accurately. Preserve the original words and language.";
+        const int rc = whisper_full(ctx, p, samples, n);
+        if (rc != 0) {
+            result = "{\"error\":\"Transkripsi gagal diproses\"}";
+        } else {
+            const int count = whisper_full_n_segments(ctx);
+            result = "{\"segments\":[";
+            for (int i = 0; i < count; ++i) {
+                if (i) result += ",";
+                const int64_t start = whisper_full_get_segment_t0(ctx, i) * 10;
+                const char *txt = whisper_full_get_segment_text(ctx, i);
+                result += "{\"start\":" + std::to_string(start / 1000.0) +
+                          ",\"text\":\"" + escape_json(txt) + "\"}";
+            }
+            result += "]}";
+        }
+        whisper_free(ctx);
+    }
+    env->ReleaseFloatArrayElements(audio, samples, JNI_ABORT);
+    env->ReleaseStringUTFChars(model_path, path);
+    if (lang) env->ReleaseStringUTFChars(language, lang);
+    if (mode_text) env->ReleaseStringUTFChars(mode, mode_text);
+    return env->NewStringUTF(result.c_str());
+}

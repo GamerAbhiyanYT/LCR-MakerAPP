@@ -23,11 +23,14 @@ small{color:#9aa3b2}
 <p>Lirik (satu baris per baris; ketik <b>-</b> untuk jeda)</p>
 <textarea id="lyr"></textarea>
 <div class="row"><button id="load">Muat baris</button></div>
-<details><summary>Deteksi lirik dengan AI (perlu internet)</summary>
-<p><small>Memakai Whisper di Groq. Perlu API key dari console.groq.com. File lagu dikirim ke server Groq. Hasil untuk nyanyian sering keliru, jadi periksa lagi. Maks 25 MB.</small></p>
-<input type="password" id="key" placeholder="API key Groq">
-<div class="row">Bahasa <select id="lang"><option value="">Otomatis</option><option value="en">English</option><option value="id">Indonesia</option><option value="ja">Jepang</option><option value="ko">Korea</option></select><button id="ai">Deteksi</button></div>
-</details>
+<section class="ai-panel">
+<h3>AI Transkripsi Offline</h3>
+<p><small>Model multilingual Whisper dijalankan di HP. Unduh sekali (±148 MB); setelah itu tidak perlu API atau internet.</small></p>
+<div class="row"><button id="modelDownload">Unduh Model AI</button><span id="modelStatus">Memeriksa model...</span></div>
+<div class="row"><label for="aiMode">Mode AI</label><select id="aiMode"><option value="song">Deteksi Lagu / Nyanyian</option><option value="speech">Deteksi Omongan</option></select></div>
+<div class="row"><label for="offlineLang">Bahasa</label><select id="offlineLang"><option value="auto">Otomatis</option><option value="id">Indonesia</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option><option value="zh">中文</option><option value="es">Español</option></select><button id="offlineAi">Transkripsikan Offline</button></div>
+<p><small>Mode lagu mencoba mengenali vokal dari campuran musik. Hasil nyanyian mungkin perlu koreksi manual. Audio diproses di perangkat.</small></p>
+</section>
 <p id="status"></p>
 <div class="row"><label><input type="checkbox" id="follow"> Auto gulir</label></div>
 <small>Ketuk teks baris untuk memilihnya (tandai ulang). Ketuk waktu untuk memutar dari situ.</small>
@@ -80,19 +83,25 @@ $('undo').onclick=()=>{const h=hist.pop();if(h){L[h[0]].t=h[1];sel=h[0];draw()}}
 $('back').onclick=()=>au.currentTime=Math.max(0,au.currentTime-3);
 au.ontimeupdate=()=>{let c=-1,b=-1;L.forEach((l,i)=>{if(l.t!==null&&l.t<=au.currentTime&&l.t>b){b=l.t;c=i}});
 if(c===now)return;now=c;[...$('list').children].forEach((d,i)=>d.classList.toggle('now',i===c))};
-$('key').value=get('key','');$('key').onchange=()=>put('key',$('key').value.trim());
-$('ai').onclick=async()=>{const key=$('key').value.trim(),f=fileObj;
-if(!f)return say('Pilih lagu dulu.');if(!key)return say('Isi API key dulu.');if(f.size>25*1048576)return say('File lebih dari 25 MB.');
-const d=new FormData();d.append('file',f,f.name);d.append('model','whisper-large-v3');d.append('response_format','verbose_json');
-if($('lang').value)d.append('language',$('lang').value);
-$('ai').disabled=true;say('Mendeteksi... tunggu sebentar.');
-try{const r=await fetch('https://api.groq.com/openai/v1/audio/transcriptions',{method:'POST',headers:{Authorization:'Bearer '+key},body:d});
-const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);
-const a=(j.segments||[]).map(g=>({s:g.text.trim(),t:g.start})).filter(l=>l.s);
-if(!a.length)say('Tidak ada teks yang terdeteksi.');
-else if(f!==fileObj)say('Lagu sudah diganti, hasil dibuang.');
-else if(okToReplace()){setLines(a);$('lyr').value=a.map(l=>l.s).join('\n');say(a.length+' baris terdeteksi. Periksa teks dan waktunya.')}
-}catch(e){say('Gagal: '+e.message)}$('ai').disabled=false};
+$('modelDownload').onclick=()=>{if(window.Android)Android.downloadModel();};
+window.onModelStatus=s=>{const labels={ready:'Model siap • Offline aktif',downloading:'Sedang mengunduh model...',failed:'Unduhan gagal. Coba lagi.',missing:'Model belum diunduh'};$('modelStatus').textContent=labels[s]||s;$('modelDownload').disabled=s==='downloading'||s==='ready';};
+window.onOfflineResult=result=>{
+  $('offlineAi').disabled=false;
+  if(result.error){say('AI: '+result.error);return;}
+  const a=(result.segments||[]).map(g=>({s:(g.text||'').trim(),t:Number(g.start)||0})).filter(x=>x.s);
+  if(!a.length){say('Tidak ada teks yang terdeteksi.');return;}
+  if(!okToReplace())return;
+  setLines(a);$('lyr').value=a.map(x=>x.s).join('\\n');
+  say(a.length+' segmen terdeteksi secara offline. Periksa kembali teks dan timestamp.');
+};
+$('offlineAi').onclick=()=>{
+  if(!fileObj)return say('Pilih file audio terlebih dahulu.');
+  if(!window.Android)return say('Fitur AI offline hanya tersedia di aplikasi Android.');
+  if(Android.getModelStatus()!=='ready'){say('Unduh model AI terlebih dahulu.');return;}
+  $('offlineAi').disabled=true;say('Memproses audio di perangkat. Audio panjang dapat memerlukan waktu...');
+  Android.startOfflineTranscription($('aiMode').value,$('offlineLang').value);
+};
+if(window.Android){window.onModelStatus(Android.getModelStatus());}
 const lrc=a=>a.filter(l=>l.t!==null).sort((x,y)=>x.t-y.t).map(l=>'['+fmt(l.t)+']'+l.s).join('\n')+'\n';
 $('save').onclick=()=>{const n=L.filter(l=>l.t!==null).length;if(!n)return say('Belum ada baris yang ditandai.');
 if(n<L.length&&!confirm((L.length-n)+' baris belum ditandai dan tidak ikut ke file .lrc. Simpan?'))return;
