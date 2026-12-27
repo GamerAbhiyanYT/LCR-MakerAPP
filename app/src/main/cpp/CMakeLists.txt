@@ -10,7 +10,7 @@ set(WHISPER_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
 set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(whisper_cpp
   GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git
-  GIT_TAG v1.7.6
+  GIT_TAG v1.9.6
   GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(whisper_cpp)
 add_library(lrc_whisper SHARED offline_whisper.cpp)
