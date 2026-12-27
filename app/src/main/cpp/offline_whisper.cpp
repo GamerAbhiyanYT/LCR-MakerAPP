@@ -16,6 +16,7 @@ static void whisper_progress(struct whisper_context *, struct whisper_state *, i
     ProgressBridge *bridge = static_cast<ProgressBridge *>(user_data);
     if (!bridge || !bridge->listener || !bridge->method) return;
     int mapped = 15 + (progress * 85 / 100);
+    if (mapped < bridge->last) mapped = bridge->last;
     if (mapped == bridge->last) return;
     bridge->last = mapped;
     jstring stage = bridge->env->NewStringUTF("Mengenali suara");
