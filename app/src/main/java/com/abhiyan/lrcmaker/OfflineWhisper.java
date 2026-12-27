@@ -1,0 +1,95 @@
+package com.abhiyan.lrcmaker;
+
+import android.content.Context;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.net.Uri;
+import java.io.ByteArrayOutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+
+public final class OfflineWhisper {
+    static { System.loadLibrary("lrc_whisper"); }
+    private OfflineWhisper() {}
+
+    private static native String transcribeNative(String modelPath, float[] audio, String language);
+
+    public static float[] decodeTo16kMono(Context context, Uri uri) throws Exception {
+        MediaExtractor extractor = new MediaExtractor();
+        extractor.setDataSource(context, uri, null);
+        int track = -1;
+        MediaFormat format = null;
+        for (int i = 0; i < extractor.getTrackCount(); i++) {
+            MediaFormat f = extractor.getTrackFormat(i);
+            String mime = f.getString(MediaFormat.KEY_MIME);
+            if (mime != null && mime.startsWith("audio/")) { track = i; format = f; break; }
+        }
+        if (track < 0 || format == null) throw new IllegalArgumentException("File tidak memiliki track audio");
+        extractor.selectTrack(track);
+        String mime = format.getString(MediaFormat.KEY_MIME);
+        MediaCodec codec = MediaCodec.createDecoderByType(mime);
+        ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+        int sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+        int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+        codec.configure(format, null, null, 0);
+        codec.start();
+        boolean inputDone = false, outputDone = false;
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        try {
+            while (!outputDone) {
+                if (!inputDone) {
+                    int in = codec.dequeueInputBuffer(10000);
+                    if (in >= 0) {
+                        ByteBuffer b = codec.getInputBuffer(in);
+                        int size = extractor.readSampleData(b, 0);
+                        if (size < 0) {
+                            codec.queueInputBuffer(in, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                            inputDone = true;
+                        } else {
+                            codec.queueInputBuffer(in, 0, size, extractor.getSampleTime(), 0);
+                            extractor.advance();
+                        }
+                    }
+                }
+                int out = codec.dequeueOutputBuffer(info, 10000);
+                if (out >= 0) {
+                    ByteBuffer b = codec.getOutputBuffer(out);
+                    if (b != null && info.size > 0) {
+                        b.position(info.offset); b.limit(info.offset + info.size);
+                        byte[] chunk = new byte[info.size]; b.get(chunk); pcm.write(chunk);
+                    }
+                    outputDone = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                    codec.releaseOutputBuffer(out, false);
+                }
+            }
+        } finally {
+            try { codec.stop(); } catch (Exception ignored) {}
+            codec.release(); extractor.release();
+        }
+        byte[] raw = pcm.toByteArray();
+        int frameCount = raw.length / (2 * channels);
+        if (frameCount == 0) throw new IllegalArgumentException("Audio tidak dapat didekode");
+        float[] mono = new float[frameCount];
+        ByteBuffer bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        for (int i = 0; i < frameCount; i++) {
+            float sum = 0;
+            for (int c = 0; c < channels; c++) sum += bb.getShort() / 32768.0f;
+            mono[i] = sum / channels;
+        }
+        int outCount = Math.max(1, (int)((long)frameCount * 16000 / sampleRate));
+        float[] resampled = new float[outCount];
+        for (int i = 0; i < outCount; i++) {
+            double pos = (double)i * sampleRate / 16000;
+            int left = Math.min(frameCount - 1, (int)pos);
+            int right = Math.min(frameCount - 1, left + 1);
+            float frac = (float)(pos - left);
+            resampled[i] = mono[left] * (1 - frac) + mono[right] * frac;
+        }
+        return resampled;
+    }
+
+    public static String transcribe(Context context, Uri uri, String modelPath, String language) throws Exception {
+        return transcribeNative(modelPath, decodeTo16kMono(context, uri), language);
+    }
+}
