@@ -142,7 +142,8 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
         p.n_threads = std::max(2, std::min(6, (int) std::thread::hardware_concurrency()));
         p.translate = false;
-        p.no_context = false;
+        // Feeding the previous window's text back in makes one bad line repeat for the rest of a song.
+        p.no_context = true;
         p.print_progress = false;
         p.print_realtime = false;
         p.print_timestamps = false;
@@ -159,7 +160,6 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
             p.progress_callback_user_data = &progress;
         }
         p.language = (lang && std::string(lang) != "auto" && std::string(lang) != "") ? lang : "auto";
-        if (mode_text && std::string(mode_text) == "song") p.initial_prompt = "Transcribe the sung lyrics. Write only words that are clearly audible, preserve the original language, punctuation, repeated chorus lines, and natural line breaks. Do not describe music or sound effects.";
         if (listener && progress.method) {
             jstring stage = env->NewStringUTF("Mulai analisis AI");
             env->CallVoidMethod(listener, progress.method, 15, stage);
