@@ -92,7 +92,7 @@ public class MainActivity extends Activity {
 
     private String modelName(String key) { return "turbo".equals(key) ? TURBO_MODEL : BASE_MODEL; }
     private String modelUrl(String key) { return "turbo".equals(key) ? TURBO_URL : BASE_URL; }
-    private long minModelSize(String key) { return "turbo".equals(key) ? 500_000_000L : 10_000_000L; }
+    private boolean modelFileValid(String key) { File f = modelFile(key); if (!f.exists() || !f.isFile() || !f.canRead()) return false; return "turbo".equals(key) ? f.length() == 574_041_195L : f.length() > 10_000_000L; }
     private File modelFile(String key) { return new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), modelName(key)); }
 
     private String modelStatus(String key) {
@@ -105,13 +105,13 @@ public class MainActivity extends Activity {
                     if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_PAUSED) return "downloading";
                     if (status == DownloadManager.STATUS_FAILED) return "failed";
                     if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                        return modelFile(key).exists() && modelFile(key).length() > minModelSize(key) ? "ready" : "failed";
+                        return modelFileValid(key) ? "ready" : "failed";
                     }
                 }
             }
         }
         // After an app update/restart, the completed model is reused from the same app-private path.
-        return modelFile(key).exists() && modelFile(key).length() > minModelSize(key) ? "ready" : "missing";
+        return modelFileValid(key) ? "ready" : "missing";
     }
 
     private String downloadProgressJson(String key) {
@@ -178,6 +178,8 @@ public class MainActivity extends Activity {
                     return;
                 }
                 try {
+                    // Delete only an invalid/incomplete copy of this model; keep the other model untouched.
+                    if (!modelFileValid(key)) { File invalid = modelFile(key); if (invalid.exists()) invalid.delete(); }
                     DownloadManager.Request r = new DownloadManager.Request(Uri.parse(modelUrl(key)));
                     r.setTitle("LRC Maker - Model AI " + ("turbo".equals(key) ? "Large-v3 Turbo" : "Base"));
                     r.setDescription("Mengunduh model Whisper multilingual (" + ("turbo".equals(key) ? "574 MB" : "148 MB") + ")");
