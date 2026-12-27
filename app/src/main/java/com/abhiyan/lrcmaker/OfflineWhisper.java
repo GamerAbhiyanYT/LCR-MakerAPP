@@ -13,9 +13,11 @@ public final class OfflineWhisper {
     static { System.loadLibrary("lrc_whisper"); }
     private OfflineWhisper() {}
 
-    private static native String transcribeNative(String modelPath, float[] audio, String language, String mode);
+    public interface ProgressListener { void onProgress(int percent, String stage); }
 
-    public static float[] decodeTo16kMono(Context context, Uri uri) throws Exception {
+    private static native String transcribeNative(String modelPath, float[] audio, String language, String mode, ProgressListener listener);
+
+    public static float[] decodeTo16kMono(Context context, Uri uri, ProgressListener listener) throws Exception {
         MediaExtractor extractor = new MediaExtractor();
         extractor.setDataSource(context, uri, null);
         int track = -1;
@@ -35,6 +37,8 @@ public final class OfflineWhisper {
         codec.configure(format, null, null, 0);
         codec.start();
         boolean inputDone = false, outputDone = false;
+        long totalBytes = -1;
+        try { totalBytes = format.getLong(MediaFormat.KEY_DURATION) * sampleRate * channels * 2 / 1000000L; } catch (Exception ignored) {}
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         try {
             while (!outputDone) {
@@ -49,6 +53,7 @@ public final class OfflineWhisper {
                         } else {
                             codec.queueInputBuffer(in, 0, size, extractor.getSampleTime(), 0);
                             extractor.advance();
+                            if (listener != null && totalBytes > 0) listener.onProgress((int)Math.min(15, (pcm.size() * 15L) / totalBytes), "Membaca audio");
                         }
                     }
                 }
@@ -86,10 +91,12 @@ public final class OfflineWhisper {
             float frac = (float)(pos - left);
             resampled[i] = mono[left] * (1 - frac) + mono[right] * frac;
         }
+        if (listener != null) listener.onProgress(15, "Audio siap dianalisis");
         return resampled;
     }
 
-    public static String transcribe(Context context, Uri uri, String modelPath, String language, String mode) throws Exception {
-        return transcribeNative(modelPath, decodeTo16kMono(context, uri), language, mode);
+    public static String transcribe(Context context, Uri uri, String modelPath, String language, String mode, ProgressListener listener) throws Exception {
+        float[] samples = decodeTo16kMono(context, uri, listener);
+        return transcribeNative(modelPath, samples, language, mode, listener);
     }
 }
