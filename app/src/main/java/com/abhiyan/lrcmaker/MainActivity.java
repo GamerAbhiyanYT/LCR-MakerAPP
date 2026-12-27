@@ -1,6 +1,11 @@
 package com.abhiyan.lrcmaker;
 
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.os.Build;
+import android.os.Debug;
+import android.os.SystemClock;
+import android.view.WindowManager;
 import android.app.DownloadManager;
 import android.media.MediaMetadataRetriever;
 import android.content.BroadcastReceiver;
@@ -36,6 +41,7 @@ public class MainActivity extends Activity {
     private DownloadManager dm;
     private long downloadId = -1;
     private String activeModel = "base";
+    private volatile boolean transcribing;
     private final Map<String, Long> downloadIds = new HashMap<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable downloadProgressTask = new Runnable() {
@@ -158,12 +164,35 @@ public class MainActivity extends Activity {
         } else if (req == SAVE && uri != null && pending != null) {
             try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
                 out.write(pending.getBytes(StandardCharsets.UTF_8));
-                Toast.makeText(this, "File .lrc tersimpan", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "File tersimpan", Toast.LENGTH_SHORT).show();
             } catch (Exception e) {
                 Toast.makeText(this, "Gagal menyimpan: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         }
         super.onActivityResult(req, res, data);
+    }
+
+    private String appVersion() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (Exception e) { return "?"; }
+    }
+
+    // CPU time that keeps rising means the engine is computing; a flat value means it is stalled.
+    private void startHeartbeat(Thread worker) {
+        final long started = SystemClock.elapsedRealtime();
+        final long cpuStart = android.os.Process.getElapsedCpuTime();
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (!worker.isAlive()) return;
+                ActivityManager.MemoryInfo mem = new ActivityManager.MemoryInfo();
+                ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mem);
+                DiagLog.add(MainActivity.this, "detak: " + (SystemClock.elapsedRealtime() - started) / 1000 + " dtk, cpu "
+                        + (android.os.Process.getElapsedCpuTime() - cpuStart) / 1000 + " dtk, heap native "
+                        + Debug.getNativeHeapAllocatedSize() / 1048576 + " MB, RAM bebas " + mem.availMem / 1048576
+                        + " MB, lowMemory=" + mem.lowMemory);
+                handler.postDelayed(this, 10000);
+            }
+        }, 10000);
     }
 
     public class Bridge {
@@ -209,19 +238,37 @@ public class MainActivity extends Activity {
                 sendJs("window.onOfflineResult && window.onOfflineResult({error:'Unduh model AI terlebih dahulu'})");
                 return;
             }
-            new Thread(() -> {
+            if (transcribing) return;
+            transcribing = true;
+            runOnUiThread(() -> getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+            DiagLog.trim(MainActivity.this);
+            DiagLog.add(MainActivity.this, "=== mulai: app " + appVersion() + ", " + Build.MANUFACTURER + " " + Build.MODEL
+                    + ", Android " + Build.VERSION.RELEASE + ", abi " + Build.SUPPORTED_ABIS[0]
+                    + ", model " + modelKey + " (" + modelFile(modelKey).length() + " byte), mode " + mode + ", bahasa " + language);
+            final Thread worker = new Thread(() -> {
                 try {
                     String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile(modelKey).getAbsolutePath(), language, mode,
                         (percent, stage) -> sendJs("window.onOfflineProgress && window.onOfflineProgress(" + percent + "," + JSONObject.quote(stage) + ")"));
                     JSONObject data = new JSONObject(result);
                     data.put("mode", mode);
+                    DiagLog.add(MainActivity.this, data.has("error") ? "hasil: error " + data.optString("error") : "hasil: sukses");
                     sendJs("window.onOfflineResult && window.onOfflineResult(" + data.toString() + ")");
                 } catch (Throwable e) {
+                    DiagLog.add(MainActivity.this, "exception: " + android.util.Log.getStackTraceString(e));
                     JSONObject err = new JSONObject();
                     try { err.put("error", e.getMessage() == null ? "Gagal memproses audio" : e.getMessage()); } catch (Exception ignored) {}
                     sendJs("window.onOfflineResult && window.onOfflineResult(" + err.toString() + ")");
+                } finally {
+                    transcribing = false;
+                    runOnUiThread(() -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
                 }
-            }, "offline-whisper").start();
+            }, "offline-whisper");
+            worker.start();
+            startHeartbeat(worker);
+        }
+
+        @JavascriptInterface public void exportLog() {
+            save("lrcmaker-diagnostik.txt", DiagLog.read(MainActivity.this));
         }
 
         @JavascriptInterface public void save(String name, String text) {

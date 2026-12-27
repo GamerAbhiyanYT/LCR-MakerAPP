@@ -57,6 +57,7 @@ small{color:var(--muted)}label{font-size:13px;color:#b9c7dd}#follow{width:auto}
   <div class="progress-wrap"><div id="offlineProgressFill" class="progress-fill"></div></div>
   <small id="offlineProgressHint">Proses berjalan sepenuhnya di perangkat.</small>
  </div>
+ <button id="bLog" class="quiet" style="width:100%;margin-top:10px">Ekspor log diagnostik</button>
  <p><small>Deteksi nyanyian bersifat perkiraan. Periksa kembali hasil dan timestamp sebelum ekspor.</small></p>
 </div>
 <div class="card">
@@ -155,6 +156,7 @@ window.onOfflineResult=result=>{
  $('offlineProgressHint').textContent=a.length+' segmen teks berhasil dibuat. Periksa hasilnya.';
  say('Selesai! '+a.length+' segmen berhasil dibuat. Periksa teks dan timestamp.');
 };
+$('bLog').onclick=()=>window.Android?Android.exportLog():say('Log hanya tersedia di aplikasi Android.');
 $('offlineAi').onclick=()=>{
  if(!fileObj)return say('Pilih file audio terlebih dahulu.');
  if(!window.Android)return say('Fitur AI offline hanya tersedia di aplikasi Android.');

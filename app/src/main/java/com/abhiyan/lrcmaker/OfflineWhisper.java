@@ -15,7 +15,7 @@ public final class OfflineWhisper {
 
     public interface ProgressListener { void onProgress(int percent, String stage); }
 
-    private static native String transcribeNative(String modelPath, float[] audio, String language, String mode, ProgressListener listener);
+    private static native byte[] transcribeNative(String modelPath, float[] audio, String language, String mode, ProgressListener listener, String logPath);
 
     public static float[] decodeTo16kMono(Context context, Uri uri, ProgressListener listener) throws Exception {
         MediaExtractor extractor = new MediaExtractor();
@@ -34,6 +34,7 @@ public final class OfflineWhisper {
         ByteArrayOutputStream pcm = new ByteArrayOutputStream();
         int sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE);
         int channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+        DiagLog.add(context, "format input: " + format);
         codec.configure(format, null, null, 0);
         codec.start();
         boolean inputDone = false, outputDone = false;
@@ -58,6 +59,7 @@ public final class OfflineWhisper {
                     }
                 }
                 int out = codec.dequeueOutputBuffer(info, 10000);
+                if (out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) DiagLog.add(context, "format output: " + codec.getOutputFormat());
                 if (out >= 0) {
                     ByteBuffer b = codec.getOutputBuffer(out);
                     if (b != null && info.size > 0) {
@@ -96,7 +98,10 @@ public final class OfflineWhisper {
     }
 
     public static String transcribe(Context context, Uri uri, String modelPath, String language, String mode, ProgressListener listener) throws Exception {
+        DiagLog.add(context, "decode audio mulai");
         float[] samples = decodeTo16kMono(context, uri, listener);
-        return transcribeNative(modelPath, samples, language, mode, listener);
+        DiagLog.add(context, "decode audio selesai: " + samples.length + " sampel 16 kHz (" + samples.length / 16000 + " dtk)");
+        byte[] result = transcribeNative(modelPath, samples, language, mode, listener, DiagLog.file(context).getAbsolutePath());
+        return new String(result, java.nio.charset.StandardCharsets.UTF_8);
     }
 }

@@ -14,7 +14,20 @@ jobs:
         run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.11.1' }
+      - name: Use a fixed signing key when the DEBUG_KEYSTORE_B64 secret exists
+        env:
+          KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            mkdir -p ~/.android && echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+          else
+            echo "::warning::No DEBUG_KEYSTORE_B64 secret; this APK cannot update an app signed by another build."
+          fi
       - run: gradle assembleDebug --no-daemon
+      - name: Verify native code is optimized
+        run: |
+          cache=$(find app/.cxx -name CMakeCache.txt | head -1)
+          grep -q '^CMAKE_BUILD_TYPE:.*=Release' "$cache"
       - uses: actions/upload-artifact@v4
         with:
           name: LRCMaker-Offline-AI-APK
