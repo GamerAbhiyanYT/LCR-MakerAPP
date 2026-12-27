@@ -12,6 +12,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -229,6 +230,23 @@ public class MainActivity extends Activity {
         sendJs("window.onImport && window.onImport(" + JSONObject.quote(key) + "," + JSONObject.quote(message) + "," + done + ")");
     }
 
+    // Without a foreground service, phones may freeze the app as soon as the user switches away.
+    private void startKeepAlive() {
+        runOnUiThread(() -> {
+            if (Build.VERSION.SDK_INT >= 33
+                    && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 4);
+            }
+            if (!transcribing) return;
+            try {
+                Intent service = new Intent(this, TranscriptionService.class);
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(service); else startService(service);
+            } catch (Exception e) {
+                DiagLog.add(this, "layanan latar depan gagal: " + e);
+            }
+        });
+    }
+
     private String appVersion() {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
         catch (Exception e) { return "?"; }
@@ -306,6 +324,7 @@ public class MainActivity extends Activity {
             DiagLog.add(MainActivity.this, "=== mulai: app " + appVersion() + ", " + Build.MANUFACTURER + " " + Build.MODEL
                     + ", Android " + Build.VERSION.RELEASE + ", abi " + Build.SUPPORTED_ABIS[0]
                     + ", model " + modelKey + " (" + modelFile(modelKey).length() + " byte), mode " + mode + ", bahasa " + language);
+            startKeepAlive();
             final Thread worker = new Thread(() -> {
                 try {
                     String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile(modelKey).getAbsolutePath(), language, mode,
@@ -321,6 +340,7 @@ public class MainActivity extends Activity {
                     sendJs("window.onOfflineResult && window.onOfflineResult(" + err.toString() + ")");
                 } finally {
                     transcribing = false;
+                    stopService(new Intent(MainActivity.this, TranscriptionService.class));
                     runOnUiThread(() -> getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
                 }
             }, "offline-whisper");
