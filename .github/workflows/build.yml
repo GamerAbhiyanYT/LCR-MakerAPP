@@ -19,7 +19,8 @@ jobs:
           KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
           if [ -n "$KEYSTORE" ]; then
-            mkdir -p ~/.android && echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+            echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/fixed.keystore"
+            echo "SIGNING_KEYSTORE=$RUNNER_TEMP/fixed.keystore" >> "$GITHUB_ENV"
           else
             echo "::warning::No DEBUG_KEYSTORE_B64 secret; this APK cannot update an app signed by another build."
           fi
@@ -28,9 +29,15 @@ jobs:
         run: |
           cache=$(find app/.cxx -name CMakeCache.txt | head -1)
           grep -q '^CMAKE_BUILD_TYPE:.*=Release' "$cache"
-      - name: Print the signing certificate (builds with the same digest can update each other)
+      - name: Check the signing certificate
         run: |
-          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk
+          signer=$("$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | grep -i 'certificate SHA-256' | awk '{print $NF}')
+          echo "APK certificate: $signer"
+          if [ -n "$SIGNING_KEYSTORE" ]; then
+            wanted=$(keytool -list -v -keystore "$SIGNING_KEYSTORE" -storepass android | grep 'SHA256:' | awk '{print $2}' | tr -d ':' | tr 'A-F' 'a-f')
+            echo "Fixed key:       $wanted"
+            test "$signer" = "$wanted"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: LRCMaker-Offline-AI-APK

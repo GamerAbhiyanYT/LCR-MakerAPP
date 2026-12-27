@@ -14,6 +14,18 @@ android {
         // Without this the debug APK compiles ggml/whisper with -O0, far too slow to transcribe.
         externalNativeBuild { cmake { arguments '-DCMAKE_BUILD_TYPE=Release' } }
     }
+    // CI sets SIGNING_KEYSTORE; relying on ~/.android/debug.keystore was silently ignored there.
+    signingConfigs {
+        debug {
+            def keystore = System.getenv('SIGNING_KEYSTORE')
+            if (keystore) {
+                storeFile file(keystore)
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
     externalNativeBuild {
         cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' }
     }
