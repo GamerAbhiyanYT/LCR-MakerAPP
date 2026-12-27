@@ -13,7 +13,7 @@ public final class OfflineWhisper {
     static { System.loadLibrary("lrc_whisper"); }
     private OfflineWhisper() {}
 
-    private static native String transcribeNative(String modelPath, float[] audio, String language);
+    private static native String transcribeNative(String modelPath, float[] audio, String language, String mode);
 
     public static float[] decodeTo16kMono(Context context, Uri uri) throws Exception {
         MediaExtractor extractor = new MediaExtractor();
@@ -89,7 +89,7 @@ public final class OfflineWhisper {
         return resampled;
     }
 
-    public static String transcribe(Context context, Uri uri, String modelPath, String language) throws Exception {
-        return transcribeNative(modelPath, decodeTo16kMono(context, uri), language);
+    public static String transcribe(Context context, Uri uri, String modelPath, String language, String mode) throws Exception {
+        return transcribeNative(modelPath, decodeTo16kMono(context, uri), language, mode);
     }
 }
