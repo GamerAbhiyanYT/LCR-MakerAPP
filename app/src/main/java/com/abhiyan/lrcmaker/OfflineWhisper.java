@@ -15,7 +15,8 @@ public final class OfflineWhisper {
 
     public interface ProgressListener { void onProgress(int percent, String stage); }
 
-    private static native byte[] transcribeNative(String modelPath, float[] audio, String language, String mode, ProgressListener listener, String logPath);
+    private static native byte[] transcribeNative(String modelPath, float[] audio, String language, String mode, ProgressListener listener, String logPath,
+                                                  String libDir, boolean preciseTime);
 
     public static float[] decodeTo16kMono(Context context, Uri uri, ProgressListener listener) throws Exception {
         MediaExtractor extractor = new MediaExtractor();
@@ -97,11 +98,13 @@ public final class OfflineWhisper {
         return resampled;
     }
 
-    public static String transcribe(Context context, Uri uri, String modelPath, String language, String mode, ProgressListener listener) throws Exception {
+    public static String transcribe(Context context, Uri uri, String modelPath, String language, String mode, boolean preciseTime,
+                                    ProgressListener listener) throws Exception {
         DiagLog.add(context, "decode audio mulai");
         float[] samples = decodeTo16kMono(context, uri, listener);
         DiagLog.add(context, "decode audio selesai: " + samples.length + " sampel 16 kHz (" + samples.length / 16000 + " dtk)");
-        byte[] result = transcribeNative(modelPath, samples, language, mode, listener, DiagLog.file(context).getAbsolutePath());
+        byte[] result = transcribeNative(modelPath, samples, language, mode, listener, DiagLog.file(context).getAbsolutePath(),
+                context.getApplicationInfo().nativeLibraryDir, preciseTime);
         return new String(result, java.nio.charset.StandardCharsets.UTF_8);
     }
 }

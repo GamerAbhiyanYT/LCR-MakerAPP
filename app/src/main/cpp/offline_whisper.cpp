@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <android/log.h>
 #include "whisper.h"
+#include "ggml-backend.h"
 
 // One transcription runs at a time (guarded in Java). Each line is flushed so it survives a crash or kill.
 static FILE *g_log = nullptr;
@@ -123,11 +124,25 @@ static int64_t line_start(struct whisper_context *ctx, int i) {
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
-        JNIEnv *env, jclass, jstring model_path, jfloatArray audio, jstring language, jstring mode, jobject listener, jstring log_path) {
+        JNIEnv *env, jclass, jstring model_path, jfloatArray audio, jstring language, jstring mode, jobject listener, jstring log_path,
+        jstring lib_dir, jboolean precise_time) {
     const char *log_file = env->GetStringUTFChars(log_path, nullptr);
     g_log = log_file ? fopen(log_file, "a") : nullptr;
     if (log_file) env->ReleaseStringUTFChars(log_path, log_file);
     whisper_log_set(whisper_log, nullptr);
+    if (ggml_backend_dev_count() == 0) {
+        const char *dir = env->GetStringUTFChars(lib_dir, nullptr);
+        if (dir) {
+            ggml_backend_load_all_from_path(dir);
+            env->ReleaseStringUTFChars(lib_dir, dir);
+        }
+    }
+    if (ggml_backend_dev_count() == 0) {
+        diag("error: engine CPU tidak bisa dimuat");
+        if (g_log) fclose(g_log);
+        g_log = nullptr;
+        return to_bytes(env, "{\"error\":\"Engine CPU tidak bisa dimuat\"}");
+    }
 #ifdef __OPTIMIZE__
     diag("build native: dioptimasi");
 #else
@@ -164,8 +179,9 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
     whisper_context_params cp = whisper_context_default_params();
     cp.use_gpu = false;
     // Word-level alignment for line timestamps. whisper.cpp cannot combine it with flash attention.
-    cp.flash_attn = false;
-    cp.dtw_token_timestamps = true;
+    // Precise times cost speed. The recognised text comes from the same model either way.
+    cp.flash_attn = !precise_time;
+    cp.dtw_token_timestamps = precise_time;
     cp.dtw_aheads_preset = std::string(path).find("large-v3-turbo") != std::string::npos
         ? WHISPER_AHEADS_LARGE_V3_TURBO : WHISPER_AHEADS_BASE;
     whisper_context *ctx = whisper_init_from_file_with_params(path, cp);

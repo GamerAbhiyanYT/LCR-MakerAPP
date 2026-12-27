@@ -303,7 +303,7 @@ public class MainActivity extends Activity {
             });
         }
 
-        @JavascriptInterface public void startOfflineTranscription(String modelKey, String mode, String language) {
+        @JavascriptInterface public void startOfflineTranscription(String modelKey, String mode, String language, boolean preciseTime) {
             final Uri audio = selectedAudio;
             if (audio == null) {
                 sendJs("window.onOfflineResult && window.onOfflineResult({error:'Pilih file audio terlebih dahulu'})");
@@ -323,11 +323,11 @@ public class MainActivity extends Activity {
             DiagLog.trim(MainActivity.this);
             DiagLog.add(MainActivity.this, "=== mulai: app " + appVersion() + ", " + Build.MANUFACTURER + " " + Build.MODEL
                     + ", Android " + Build.VERSION.RELEASE + ", abi " + Build.SUPPORTED_ABIS[0]
-                    + ", model " + modelKey + " (" + modelFile(modelKey).length() + " byte), mode " + mode + ", bahasa " + language);
+                    + ", model " + modelKey + " (" + modelFile(modelKey).length() + " byte), mode " + mode + ", bahasa " + language + ", waktu presisi " + preciseTime);
             startKeepAlive();
             final Thread worker = new Thread(() -> {
                 try {
-                    String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile(modelKey).getAbsolutePath(), language, mode,
+                    String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile(modelKey).getAbsolutePath(), language, mode, preciseTime,
                         (percent, stage) -> sendJs("window.onOfflineProgress && window.onOfflineProgress(" + percent + "," + JSONObject.quote(stage) + ")"));
                     JSONObject data = new JSONObject(result);
                     data.put("mode", mode);
