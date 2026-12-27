@@ -119,19 +119,19 @@ au.ontimeupdate=()=>{let c=-1,b=-1;L.forEach((l,i)=>{if(l.t!==null&&l.t<=au.curr
 if(c===now)return;now=c;[...$('list').children].forEach((d,i)=>d.classList.toggle('now',i===c))};
 $('modelDownload').onclick=()=>{if(window.Android)Android.downloadModel();};
 const humanSize=n=>n>=0?(n/1048576).toFixed(1)+' MB':'';
-window.onModelStatus=s=>{
- const labels={ready:'Model sudah tersedia',success:'✓ Unduh berhasil · Model siap offline',downloading:'Sedang mengunduh...',failed:'Unduhan gagal. Coba lagi.',missing:'Model belum diunduh'};
+const modelKey=()=>$('modelChoice').value;
+$('modelDownload').onclick=()=>{if(window.Android)Android.downloadModel(modelKey());};
+window.onModelStatus=(key,s)=>{
+ const ready=s==='ready'||s==='success';
+ const labels={ready:'Model siap offline',success:'✓ Unduh berhasil · Siap offline',downloading:'Sedang mengunduh...',failed:'Unduhan gagal. Coba lagi.',missing:'Belum diunduh'};
  $('modelStatus').textContent=labels[s]||s;
- $('modelStatus').className=(s==='ready'||s==='success')?'status-ok':'';
- $('modelDownload').disabled=s==='downloading'||s==='ready'||s==='success';
- if(s==='success'||s==='ready'){
-  $('modelDownload').textContent='✓ Model AI siap';
-  $('modelDownloadProgress').hidden=true;
- } else if(s==='downloading'){
-  $('modelDownload').textContent='Mengunduh model...';
-  $('modelDownloadProgress').hidden=false;
- }
+ $('modelStatus').className=ready?'status-ok':'';
+ $('modelDownload').disabled=s==='downloading'||ready;
+ $('modelDownload').textContent=ready?'✓ Model tersedia':(s==='downloading'?'Mengunduh...':'Unduh model terpilih');
+ $('modelDownloadProgress').hidden=s!=='downloading';
+ $('modelHelp').textContent=key==='turbo'?'Large-v3 Turbo Q5 sekitar 574 MB. Memerlukan ruang penyimpanan dan RAM lebih besar.':'Base sekitar 148 MB. Model lama tetap tersedia tanpa unduh ulang.';
 };
+$('modelChoice').onchange=()=>{const k=modelKey();window.onModelStatus(k,Android.getModelStatus(k));};
 window.onModelProgress=p=>{
  $('modelDownloadProgress').hidden=false;
  $('modelProgressFill').style.width=(p.percent||0)+'%';
@@ -159,16 +159,15 @@ window.onOfflineResult=result=>{
 $('offlineAi').onclick=()=>{
  if(!fileObj)return say('Pilih file audio terlebih dahulu.');
  if(!window.Android)return say('Fitur AI offline hanya tersedia di aplikasi Android.');
- if(Android.getModelStatus()!=='ready'){say('Unduh model AI terlebih dahulu.');return;}
+ if(Android.getModelStatus(modelKey())!=='ready'){say('Unduh model AI terlebih dahulu.');return;}
  $('offlineAi').disabled=true;$('offlineProgress').hidden=false;
  $('offlineProgressFill').style.width='0%';$('offlineProgressPct').textContent='0%';$('offlineProgressStage').textContent='Menyiapkan audio...';
  say('Memproses audio di perangkat. Jangan tutup aplikasi selama proses berlangsung.');
- Android.startOfflineTranscription($('aiMode').value,$('offlineLang').value);
+ Android.startOfflineTranscription(modelKey(),$('aiMode').value,$('offlineLang').value);
 };
 if(window.Android){
- const status=Android.getModelStatus();
- window.onModelStatus(status);
- if(status==='ready'){$('modelDownload').textContent='✓ Model AI siap';$('modelStatus').textContent='Model sudah tersedia · Offline';$('modelStatus').className='status-ok';}
+ const key=modelKey();
+ window.onModelStatus(key,Android.getModelStatus(key));
 }
 const lrc=a=>a.filter(l=>l.t!==null).sort((x,y)=>x.t-y.t).map(l=>'['+fmt(l.t)+']'+l.s).join('\n')+'\n';
 $('save').onclick=()=>{const n=L.filter(l=>l.t!==null).length;if(!n)return say('Belum ada baris yang ditandai.');
