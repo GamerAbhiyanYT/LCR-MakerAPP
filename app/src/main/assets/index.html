@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LRC Maker</title>
+<style>
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;background:#111318;color:#eee;margin:0;padding:12px 12px 210px}
+input,textarea,select,button{font:inherit;color:#eee;background:#1d2129;border:1px solid #3a404d;border-radius:8px;padding:8px}
+textarea,audio,input[type=file],input[type=password]{width:100%}textarea{height:130px}button{cursor:pointer}[hidden]{display:none!important}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;align-items:center}
+nav{display:flex;gap:8px}nav button{flex:1}nav .on,#tap{background:#2f6fed}
+#list>div,.item{display:flex;gap:6px;align-items:center;padding:6px;border-radius:8px;flex-wrap:wrap}
+#list .sel{outline:2px solid #2f6fed}#list .now{background:#26406f}
+.t{font-family:monospace;min-width:74px}.x{flex:1;min-width:120px}#list button,.item button{padding:3px 10px}
+#bar{position:fixed;left:0;right:0;bottom:0;background:#181b22;padding:8px 12px;border-top:1px solid #3a404d}
+#bar .row{margin:6px 0 0}#bar .row button{flex:1}#tap{width:100%;padding:18px;font-weight:700}
+small{color:#9aa3b2}
+</style></head><body>
+<nav><button id="nMake" class="on">Buat Lirik</button><button id="nSaved">Simpanan</button></nav>
+
+<section id="make">
+<p>Pilih lagu</p><input type="file" id="file" accept="audio/*">
+<div class="row"><button id="bInfo">Tentang lagu</button><button id="bNew">Buat lirik baru</button></div>
+<div id="info" hidden></div>
+<p>Lirik (satu baris per baris; ketik <b>-</b> untuk jeda)</p>
+<textarea id="lyr"></textarea>
+<div class="row"><button id="load">Muat baris</button></div>
+<details><summary>Deteksi lirik dengan AI (perlu internet)</summary>
+<p><small>Memakai Whisper di Groq. Perlu API key dari console.groq.com. File lagu dikirim ke server Groq. Hasil untuk nyanyian sering keliru, jadi periksa lagi. Maks 25 MB.</small></p>
+<input type="password" id="key" placeholder="API key Groq">
+<div class="row">Bahasa <select id="lang"><option value="">Otomatis</option><option value="en">English</option><option value="id">Indonesia</option><option value="ja">Jepang</option><option value="ko">Korea</option></select><button id="ai">Deteksi</button></div>
+</details>
+<p id="status"></p>
+<div class="row"><label><input type="checkbox" id="follow"> Auto gulir</label></div>
+<small>Ketuk teks baris untuk memilihnya (tandai ulang). Ketuk waktu untuk memutar dari situ.</small>
+<div id="list"></div>
+<div class="row"><button id="save">Simpan .lrc</button></div>
+</section>
+
+<section id="saved" hidden><p><small>Tersimpan di dalam aplikasi. Ekspor untuk membuat file .lrc di HP.</small></p><div id="items"></div></section>
+
+<div id="bar">
+<audio id="au" controls></audio>
+<button id="tap">TANDAI</button>
+<div class="row"><button id="undo">Batalkan terakhir</button><button id="back">Mundur 3 dtk</button>
+<select id="speed"><option value="0.5">0.5x</option><option value="0.75">0.75x</option><option value="1" selected>1x</option></select></div>
+</div>
+
+<script>
+const $=id=>document.getElementById(id),au=$('au');
+let L=[],hist=[],sel=0,name='lirik',fileObj=null,now=-1;
+const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch(e){return false}};
+const say=m=>$('status').textContent=m;
+const el=(tag,text,cls,fn)=>{const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;if(fn)e.onclick=fn;return e};
+const fmt=s=>{const c=Math.round(s*100);return String(Math.floor(c/6000)).padStart(2,'0')+':'+(c%6000/100).toFixed(2).padStart(5,'0')};
+const keep=()=>put('draft',{L,name,sel});
+function draw(){const y=scrollY,box=$('list');box.textContent='';now=-1;
+L.forEach((l,i)=>{const d=el('div','',i===sel?'sel':'');
+d.append(el('span',l.t===null?'--:--.--':fmt(l.t),'t',()=>{if(l.t!==null&&au.src){au.currentTime=Math.max(0,l.t-1);au.play()}}),
+el('span',l.s||'♪','x',()=>{sel=i;draw()}),
+el('button','−','',()=>nudge(l,-.1)),el('button','+','',()=>nudge(l,.1)));box.append(d)});
+scrollTo(0,y);keep()}
+function nudge(l,v){if(l.t!==null){l.t=Math.max(0,l.t+v);draw()}}
+function setLines(a){L=a;hist=[];sel=0;draw()}
+const okToReplace=()=>!L.some(l=>l.t!==null)||confirm('Ganti baris yang sedang dikerjakan? Tanda waktu akan hilang.');
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;const n=f.name.replace(/\.[^.]+$/,'');
+if(n!==name&&L.length&&!confirm('Lagu berbeda. Pakai baris yang ada untuk lagu ini? (Batal = kosongkan)')){setLines([]);$('lyr').value=''}
+fileObj=f;name=n;URL.revokeObjectURL(au.src);au.src=URL.createObjectURL(f);$('info').hidden=true;say('Lagu: '+f.name);keep()};
+au.onloadedmetadata=()=>au.playbackRate=+$('speed').value;
+$('speed').onchange=()=>au.playbackRate=+$('speed').value;
+$('bInfo').onclick=()=>{if(!fileObj)return say('Pilih lagu dulu.');let m={};try{m=JSON.parse(Android.getInfo())}catch(e){}
+const box=$('info');box.textContent='';box.hidden=false;
+for(const [k,v] of [['File',fileObj.name],['Judul',m.title],['Artis',m.artist],['Album',m.album],['Durasi',isFinite(au.duration)?fmt(au.duration):null],['Ukuran',(fileObj.size/1048576).toFixed(1)+' MB']])box.append(el('div',k+': '+(v||'-')))};
+$('bNew').onclick=()=>{if(!okToReplace())return;setLines([]);$('lyr').value='';$('lyr').focus()};
+$('load').onclick=()=>{const a=$('lyr').value.split('\n').map(s=>s.trim()).filter(Boolean);if(!a.length)return say('Isi textbox dulu.');
+if(okToReplace())setLines(a.map(s=>({s:s==='-'?'':s,t:null})))};
+$('tap').onclick=()=>{if(!au.src||sel>=L.length)return say(!au.src?'Pilih lagu dulu.':'Muat baris dulu, atau pilih baris.');
+hist.push([sel,L[sel].t]);L[sel].t=Math.max(0,au.currentTime-(au.paused?0:.15*au.playbackRate));sel++;draw();
+if($('follow').checked&&sel<L.length)$('list').children[sel].scrollIntoView({block:'center'})};
+$('undo').onclick=()=>{const h=hist.pop();if(h){L[h[0]].t=h[1];sel=h[0];draw()}};
+$('back').onclick=()=>au.currentTime=Math.max(0,au.currentTime-3);
+au.ontimeupdate=()=>{let c=-1,b=-1;L.forEach((l,i)=>{if(l.t!==null&&l.t<=au.currentTime&&l.t>b){b=l.t;c=i}});
+if(c===now)return;now=c;[...$('list').children].forEach((d,i)=>d.classList.toggle('now',i===c))};
+$('key').value=get('key','');$('key').onchange=()=>put('key',$('key').value.trim());
+$('ai').onclick=async()=>{const key=$('key').value.trim(),f=fileObj;
+if(!f)return say('Pilih lagu dulu.');if(!key)return say('Isi API key dulu.');if(f.size>25*1048576)return say('File lebih dari 25 MB.');
+const d=new FormData();d.append('file',f,f.name);d.append('model','whisper-large-v3');d.append('response_format','verbose_json');
+if($('lang').value)d.append('language',$('lang').value);
+$('ai').disabled=true;say('Mendeteksi... tunggu sebentar.');
+try{const r=await fetch('https://api.groq.com/openai/v1/audio/transcriptions',{method:'POST',headers:{Authorization:'Bearer '+key},body:d});
+const j=await r.json();if(!r.ok)throw new Error(j.error?.message||r.status);
+const a=(j.segments||[]).map(g=>({s:g.text.trim(),t:g.start})).filter(l=>l.s);
+if(!a.length)say('Tidak ada teks yang terdeteksi.');
+else if(f!==fileObj)say('Lagu sudah diganti, hasil dibuang.');
+else if(okToReplace()){setLines(a);$('lyr').value=a.map(l=>l.s).join('\n');say(a.length+' baris terdeteksi. Periksa teks dan waktunya.')}
+}catch(e){say('Gagal: '+e.message)}$('ai').disabled=false};
+const lrc=a=>a.filter(l=>l.t!==null).sort((x,y)=>x.t-y.t).map(l=>'['+fmt(l.t)+']'+l.s).join('\n')+'\n';
+$('save').onclick=()=>{const n=L.filter(l=>l.t!==null).length;if(!n)return say('Belum ada baris yang ditandai.');
+if(n<L.length&&!confirm((L.length-n)+' baris belum ditandai dan tidak ikut ke file .lrc. Simpan?'))return;
+const all=get('saved',[]),i=all.findIndex(s=>s.name===name);
+if(i>=0){if(!confirm('"'+name+'" sudah ada di Simpanan. Timpa?'))return;all.splice(i,1)}
+all.unshift({name,L});if(!put('saved',all))return say('Gagal menyimpan: penyimpanan penuh.');
+say('Masuk ke Simpanan.');exportLrc(name,L)};
+function exportLrc(n,a){const f=n+'.lrc';if(window.Android)return Android.save(f,lrc(a));
+const x=el('a','');x.href=URL.createObjectURL(new Blob([lrc(a)]));x.download=f;x.click()}
+function drawSaved(){const all=get('saved',[]),box=$('items');box.textContent=all.length?'':'Belum ada simpanan.';
+all.forEach((s,i)=>{const d=el('div','','item');d.append(el('span',s.name+'.lrc','x'),
+el('button','Buka','',()=>{if(!okToReplace())return;if(s.name!==name){fileObj=null;au.pause();au.removeAttribute('src');au.load();$('info').hidden=true}
+name=s.name;$('lyr').value=s.L.map(l=>l.s||'-').join('\n');setLines(s.L);tab(false);say('Dibuka: '+name+(fileObj?'':'. Pilih lagunya untuk memutar.'))}),
+el('button','Ekspor','',()=>exportLrc(s.name,s.L)),
+el('button','Hapus','',()=>{if(confirm('Hapus "'+s.name+'"?')){all.splice(i,1);put('saved',all);drawSaved()}}));box.append(d)})}
+function tab(saved){$('make').hidden=saved;$('saved').hidden=!saved;$('bar').hidden=saved;
+$('nMake').className=saved?'':'on';$('nSaved').className=saved?'on':'';if(saved){au.pause();drawSaved()}}
+$('nMake').onclick=()=>tab(false);$('nSaved').onclick=()=>tab(true);
+const dr=get('draft',null);if(dr&&dr.L.length){name=dr.name;L=dr.L;sel=dr.sel;$('lyr').value=L.map(l=>l.s||'-').join('\n');draw();say('Draf "'+name+'" dipulihkan. Pilih lagunya lagi.')}
+</script></body></html>
