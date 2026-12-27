@@ -23,14 +23,16 @@ static std::string escape_json(const char *s) {
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
-        JNIEnv *env, jclass, jstring model_path, jfloatArray audio, jstring language) {
+        JNIEnv *env, jclass, jstring model_path, jfloatArray audio, jstring language, jstring mode) {
     const char *path = env->GetStringUTFChars(model_path, nullptr);
     const char *lang = language ? env->GetStringUTFChars(language, nullptr) : nullptr;
+    const char *mode_text = mode ? env->GetStringUTFChars(mode, nullptr) : nullptr;
     jsize n = env->GetArrayLength(audio);
     jfloat *samples = env->GetFloatArrayElements(audio, nullptr);
     if (!path || !samples || n <= 0) {
         if (path) env->ReleaseStringUTFChars(model_path, path);
         if (lang) env->ReleaseStringUTFChars(language, lang);
+        if (mode_text) env->ReleaseStringUTFChars(mode, mode_text);
         return env->NewStringUTF("{\"error\":\"Audio kosong atau model tidak tersedia\"}");
     }
 
@@ -51,6 +53,7 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         p.print_special = false;
         p.token_timestamps = false;
         p.language = (lang && std::string(lang) != "auto" && std::string(lang) != "") ? lang : "auto";
+        if (mode_text && std::string(mode_text) == "song") p.initial_prompt = "Transcribe the sung lyrics accurately. Preserve the original words and language.";
         const int rc = whisper_full(ctx, p, samples, n);
         if (rc != 0) {
             result = "{\"error\":\"Transkripsi gagal diproses\"}";
@@ -71,5 +74,6 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
     env->ReleaseFloatArrayElements(audio, samples, JNI_ABORT);
     env->ReleaseStringUTFChars(model_path, path);
     if (lang) env->ReleaseStringUTFChars(language, lang);
+    if (mode_text) env->ReleaseStringUTFChars(mode, mode_text);
     return env->NewStringUTF(result.c_str());
 }
