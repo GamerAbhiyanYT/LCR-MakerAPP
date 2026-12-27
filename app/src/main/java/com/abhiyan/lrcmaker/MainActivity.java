@@ -17,13 +17,17 @@ import android.webkit.*;
 import android.widget.Toast;
 import org.json.JSONObject;
 import java.io.File;
+import java.util.HashMap;
+import java.util.Map;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
     private static final int PICK = 1, SAVE = 2;
-    private static final String MODEL = "ggml-base.bin";
-    private static final String MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
+    private static final String BASE_MODEL = "ggml-base.bin";
+    private static final String BASE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
+    private static final String TURBO_MODEL = "ggml-large-v3-turbo-q5_0.bin";
+    private static final String TURBO_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin";
     private WebView web;
     private ValueCallback<Uri[]> chooser;
     private String pending;
@@ -31,11 +35,13 @@ public class MainActivity extends Activity {
     private volatile String info = "{}";
     private DownloadManager dm;
     private long downloadId = -1;
+    private String activeModel = "base";
+    private final Map<String, Long> downloadIds = new HashMap<>();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable downloadProgressTask = new Runnable() {
         @Override public void run() {
-            if (downloadId > 0 && "downloading".equals(modelStatus())) {
-                sendJs("window.onModelProgress && window.onModelProgress(" + downloadProgressJson() + ")");
+            if (downloadId > 0 && "downloading".equals(modelStatus(activeModel))) {
+                sendJs("window.onModelProgress && window.onModelProgress(" + downloadProgressJson(activeModel) + ")");
                 handler.postDelayed(this, 500);
             }
         }
@@ -43,11 +49,14 @@ public class MainActivity extends Activity {
 
     private final BroadcastReceiver downloadReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context c, Intent i) {
-            if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) == downloadId) {
+            long completedId = i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+            String key = null;
+            for (Map.Entry<String, Long> entry : downloadIds.entrySet()) if (entry.getValue() == completedId) key = entry.getKey();
+            if (key != null) {
+                final String completedModel = key;
                 runOnUiThread(() -> {
-                    String status = modelStatus();
-                    if ("ready".equals(status)) sendJs("window.onModelStatus && window.onModelStatus('success')");
-                    else sendJs("window.onModelStatus && window.onModelStatus('failed')");
+                    String status = modelStatus(completedModel);
+                    sendJs("window.onModelStatus && window.onModelStatus(" + JSONObject.quote(completedModel) + "," + JSONObject.quote("ready".equals(status) ? "success" : "failed") + ")");
                     handler.removeCallbacks(downloadProgressTask);
                 });
             }
@@ -81,30 +90,35 @@ public class MainActivity extends Activity {
         else registerReceiver(downloadReceiver, filter);
     }
 
-    private File modelFile() { return new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), MODEL); }
+    private String modelName(String key) { return "turbo".equals(key) ? TURBO_MODEL : BASE_MODEL; }
+    private String modelUrl(String key) { return "turbo".equals(key) ? TURBO_URL : BASE_URL; }
+    private long minModelSize(String key) { return "turbo".equals(key) ? 500_000_000L : 10_000_000L; }
+    private File modelFile(String key) { return new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), modelName(key)); }
 
-    private String modelStatus() {
-        if (downloadId > 0) {
-            DownloadManager.Query q = new DownloadManager.Query().setFilterById(downloadId);
+    private String modelStatus(String key) {
+        Long id = downloadIds.get(key);
+        if (id != null && id > 0) {
+            DownloadManager.Query q = new DownloadManager.Query().setFilterById(id);
             try (Cursor c = dm.query(q)) {
                 if (c != null && c.moveToFirst()) {
                     int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
                     if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_PAUSED) return "downloading";
                     if (status == DownloadManager.STATUS_FAILED) return "failed";
                     if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                        return modelFile().exists() && modelFile().length() > 10_000_000 ? "ready" : "failed";
+                        return modelFile(key).exists() && modelFile(key).length() > minModelSize(key) ? "ready" : "failed";
                     }
                 }
             }
         }
         // After an app update/restart, the completed model is reused from the same app-private path.
-        return modelFile().exists() && modelFile().length() > 10_000_000 ? "ready" : "missing";
+        return modelFile(key).exists() && modelFile(key).length() > minModelSize(key) ? "ready" : "missing";
     }
 
-    private String downloadProgressJson() {
+    private String downloadProgressJson(String key) {
         JSONObject o = new JSONObject();
-        if (downloadId <= 0) return "{\"percent\":0,\"downloaded\":0,\"total\":0}";
-        DownloadManager.Query q = new DownloadManager.Query().setFilterById(downloadId);
+        Long id = downloadIds.get(key);
+        if (id == null || id <= 0) return "{\"percent\":0,\"downloaded\":0,\"total\":0}";
+        DownloadManager.Query q = new DownloadManager.Query().setFilterById(id);
         try (Cursor c = dm.query(q)) {
             if (c != null && c.moveToFirst()) {
                 long got = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
@@ -153,47 +167,49 @@ public class MainActivity extends Activity {
     }
 
     public class Bridge {
-        @JavascriptInterface public String getModelStatus() { return modelStatus(); }
+        @JavascriptInterface public String getModelStatus(String key) { return modelStatus(key); }
         @JavascriptInterface public String getInfo() { return info; }
-        @JavascriptInterface public String getDownloadProgress() { return downloadProgressJson(); }
+        @JavascriptInterface public String getDownloadProgress(String key) { return downloadProgressJson(key); }
 
-        @JavascriptInterface public void downloadModel() {
+        @JavascriptInterface public void downloadModel(String key) {
             runOnUiThread(() -> {
-                if ("ready".equals(modelStatus())) {
-                    sendJs("window.onModelStatus && window.onModelStatus('ready')");
+                if ("ready".equals(modelStatus(key))) {
+                    sendJs("window.onModelStatus && window.onModelStatus(" + JSONObject.quote(key) + ",'ready')");
                     return;
                 }
                 try {
-                    DownloadManager.Request r = new DownloadManager.Request(Uri.parse(MODEL_URL));
-                    r.setTitle("LRC Maker - Model AI");
-                    r.setDescription("Mengunduh model Whisper multilingual (sekitar 148 MB)");
+                    DownloadManager.Request r = new DownloadManager.Request(Uri.parse(modelUrl(key)));
+                    r.setTitle("LRC Maker - Model AI " + ("turbo".equals(key) ? "Large-v3 Turbo" : "Base"));
+                    r.setDescription("Mengunduh model Whisper multilingual (" + ("turbo".equals(key) ? "574 MB" : "148 MB") + ")");
                     r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                     r.setAllowedOverMetered(true);
                     r.setAllowedOverRoaming(false);
-                    r.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, MODEL);
+                    r.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, modelName(key));
                     downloadId = dm.enqueue(r);
-                    sendJs("window.onModelStatus && window.onModelStatus('downloading')");
+                    activeModel = key;
+                    downloadIds.put(key, downloadId);
+                    sendJs("window.onModelStatus && window.onModelStatus(" + JSONObject.quote(key) + ",'downloading')");
                     handler.removeCallbacks(downloadProgressTask);
                     handler.post(downloadProgressTask);
                 } catch (Exception e) {
-                    sendJs("window.onModelStatus && window.onModelStatus('failed')");
+                    sendJs("window.onModelStatus && window.onModelStatus(" + JSONObject.quote(key) + ",'failed')");
                 }
             });
         }
 
-        @JavascriptInterface public void startOfflineTranscription(String mode, String language) {
+        @JavascriptInterface public void startOfflineTranscription(String modelKey, String mode, String language) {
             final Uri audio = selectedAudio;
             if (audio == null) {
                 sendJs("window.onOfflineResult && window.onOfflineResult({error:'Pilih file audio terlebih dahulu'})");
                 return;
             }
-            if (!"ready".equals(modelStatus())) {
+            if (!"ready".equals(modelStatus(modelKey))) {
                 sendJs("window.onOfflineResult && window.onOfflineResult({error:'Unduh model AI terlebih dahulu'})");
                 return;
             }
             new Thread(() -> {
                 try {
-                    String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile().getAbsolutePath(), language, mode,
+                    String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile(modelKey).getAbsolutePath(), language, mode,
                         (percent, stage) -> sendJs("window.onOfflineProgress && window.onOfflineProgress(" + percent + "," + JSONObject.quote(stage) + ")"));
                     JSONObject data = new JSONObject(result);
                     data.put("mode", mode);
