@@ -1,38 +1,52 @@
 package com.abhiyan.lrcmaker;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
-import android.media.MediaMetadataRetriever;
+import android.content.IntentFilter;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.webkit.*;
 import android.widget.Toast;
 import org.json.JSONObject;
+import java.io.File;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 
 public class MainActivity extends Activity {
     private static final int PICK = 1, SAVE = 2;
+    private static final String MODEL = "ggml-base.bin";
+    private static final String MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
     private WebView web;
     private ValueCallback<Uri[]> chooser;
     private String pending;
-    private volatile String info = "{}";
+    private Uri selectedAudio;
+    private DownloadManager dm;
+    private long downloadId = -1;
 
-    @Override
-    protected void onCreate(Bundle state) {
+    private final BroadcastReceiver downloadReceiver = new BroadcastReceiver() {
+        @Override public void onReceive(Context c, Intent i) {
+            if (i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1) == downloadId) {
+                runOnUiThread(() -> sendJs("window.onModelStatus && window.onModelStatus(" + JSONObject.quote(modelStatus()) + ")"));
+            }
+        }
+    };
+
+    @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        dm = (DownloadManager)getSystemService(DOWNLOAD_SERVICE);
         web = new WebView(this);
         setContentView(web);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        // Only the bundled page is ever loaded; this lets it call the transcription API.
-        s.setAllowUniversalAccessFromFileURLs(true);
         web.addJavascriptInterface(new Bridge(), "Android");
         web.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
                 if (chooser != null) chooser.onReceiveValue(null);
                 chooser = cb;
                 Intent i = new Intent(Intent.ACTION_GET_CONTENT);
@@ -41,40 +55,36 @@ public class MainActivity extends Activity {
                 startActivityForResult(i, PICK);
                 return true;
             }
-
-            @Override
-            public boolean onJsConfirm(WebView v, String url, String msg, JsResult r) {
-                new AlertDialog.Builder(MainActivity.this).setMessage(msg)
-                        .setPositiveButton("Ya", (d, w) -> r.confirm())
-                        .setNegativeButton("Batal", (d, w) -> r.cancel())
-                        .setOnCancelListener(d -> r.cancel()).show();
-                return true;
-            }
         });
         web.loadUrl("file:///android_asset/index.html");
+        registerReceiver(downloadReceiver, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
     }
 
-    private void readInfo(Uri uri) {
-        JSONObject o = new JSONObject();
-        MediaMetadataRetriever m = new MediaMetadataRetriever();
-        try {
-            m.setDataSource(this, uri);
-            o.put("title", m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
-            o.put("artist", m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
-            o.put("album", m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
-        } catch (Exception ignored) {
-        } finally {
-            try { m.release(); } catch (Exception ignored) { }
+    private File modelFile() { return new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), MODEL); }
+
+    private String modelStatus() {
+        if (modelFile().exists() && modelFile().length() > 10_000_000) return "ready";
+        if (downloadId > 0) {
+            DownloadManager.Query q = new DownloadManager.Query().setFilterById(downloadId);
+            try (Cursor c = dm.query(q)) {
+                if (c != null && c.moveToFirst()) {
+                    int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                    if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_PAUSED) return "downloading";
+                    if (status == DownloadManager.STATUS_FAILED) return "failed";
+                }
+            }
         }
-        info = o.toString();
+        return "missing";
     }
 
-    @Override
-    protected void onActivityResult(int req, int res, Intent data) {
+    private void sendJs(String js) {
+        if (web != null) web.post(() -> web.evaluateJavascript(js, null));
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
         Uri uri = res == RESULT_OK && data != null ? data.getData() : null;
         if (req == PICK && chooser != null) {
-            info = "{}";
-            if (uri != null) readInfo(uri);
+            selectedAudio = uri;
             chooser.onReceiveValue(uri == null ? null : new Uri[]{uri});
             chooser = null;
         } else if (req == SAVE && uri != null && pending != null) {
@@ -85,14 +95,59 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "Gagal menyimpan: " + e.getMessage(), Toast.LENGTH_LONG).show();
             }
         }
+        super.onActivityResult(req, res, data);
     }
 
     public class Bridge {
-        @JavascriptInterface
-        public String getInfo() { return info; }
+        @JavascriptInterface public String getModelStatus() { return modelStatus(); }
 
-        @JavascriptInterface
-        public void save(String name, String text) {
+        @JavascriptInterface public void downloadModel() {
+            runOnUiThread(() -> {
+                if ("ready".equals(modelStatus())) {
+                    sendJs("window.onModelStatus && window.onModelStatus('ready')");
+                    return;
+                }
+                try {
+                    DownloadManager.Request r = new DownloadManager.Request(Uri.parse(MODEL_URL));
+                    r.setTitle("LRC Maker - Model AI");
+                    r.setDescription("Mengunduh model Whisper multilingual (sekitar 148 MB)");
+                    r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                    r.setAllowedOverMetered(true);
+                    r.setAllowedOverRoaming(false);
+                    r.setDestinationInExternalFilesDir(MainActivity.this, Environment.DIRECTORY_DOWNLOADS, MODEL);
+                    downloadId = dm.enqueue(r);
+                    sendJs("window.onModelStatus && window.onModelStatus('downloading')");
+                } catch (Exception e) {
+                    sendJs("window.onModelStatus && window.onModelStatus('failed')");
+                }
+            });
+        }
+
+        @JavascriptInterface public void startOfflineTranscription(String mode, String language) {
+            final Uri audio = selectedAudio;
+            if (audio == null) {
+                sendJs("window.onOfflineResult && window.onOfflineResult({error:'Pilih file audio terlebih dahulu'})");
+                return;
+            }
+            if (!"ready".equals(modelStatus())) {
+                sendJs("window.onOfflineResult && window.onOfflineResult({error:'Unduh model AI terlebih dahulu'})");
+                return;
+            }
+            new Thread(() -> {
+                try {
+                    String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile().getAbsolutePath(), language);
+                    JSONObject data = new JSONObject(result);
+                    data.put("mode", mode);
+                    sendJs("window.onOfflineResult && window.onOfflineResult(" + data.toString() + ")");
+                } catch (Throwable e) {
+                    JSONObject err = new JSONObject();
+                    try { err.put("error", e.getMessage() == null ? "Gagal memproses audio" : e.getMessage()); } catch (Exception ignored) {}
+                    sendJs("window.onOfflineResult && window.onOfflineResult(" + err.toString() + ")");
+                }
+            }, "offline-whisper").start();
+        }
+
+        @JavascriptInterface public void save(String name, String text) {
             runOnUiThread(() -> {
                 pending = text;
                 Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -104,12 +159,11 @@ public class MainActivity extends Activity {
         }
     }
 
-    @Override
-    protected void onPause() { super.onPause(); web.onPause(); }
-
-    @Override
-    protected void onResume() { super.onResume(); web.onResume(); }
-
-    @Override
-    protected void onDestroy() { web.destroy(); super.onDestroy(); }
+    @Override protected void onPause() { super.onPause(); if (web != null) web.onPause(); }
+    @Override protected void onResume() { super.onResume(); if (web != null) web.onResume(); }
+    @Override protected void onDestroy() {
+        try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) {}
+        if (web != null) web.destroy();
+        super.onDestroy();
+    }
 }
