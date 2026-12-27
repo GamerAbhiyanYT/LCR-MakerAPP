@@ -6,6 +6,24 @@
 
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "LRCWhisper", __VA_ARGS__)
 
+struct ProgressBridge {
+    JNIEnv *env;
+    jobject listener;
+    jmethodID method;
+    int last;
+};
+static void whisper_progress(struct whisper_context *, struct whisper_state *, int progress, void * user_data) {
+    ProgressBridge *bridge = static_cast<ProgressBridge *>(user_data);
+    if (!bridge || !bridge->listener || !bridge->method) return;
+    int mapped = 15 + (progress * 85 / 100);
+    if (mapped == bridge->last) return;
+    bridge->last = mapped;
+    jstring stage = bridge->env->NewStringUTF("Mengenali suara");
+    bridge->env->CallVoidMethod(bridge->listener, bridge->method, mapped, stage);
+    bridge->env->DeleteLocalRef(stage);
+    if (bridge->env->ExceptionCheck()) bridge->env->ExceptionClear();
+}
+
 static std::string escape_json(const char *s) {
     std::string out;
     for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; ++p) {
@@ -23,7 +41,7 @@ static std::string escape_json(const char *s) {
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
-        JNIEnv *env, jclass, jstring model_path, jfloatArray audio, jstring language, jstring mode) {
+        JNIEnv *env, jclass, jstring model_path, jfloatArray audio, jstring language, jstring mode, jobject listener) {
     const char *path = env->GetStringUTFChars(model_path, nullptr);
     const char *lang = language ? env->GetStringUTFChars(language, nullptr) : nullptr;
     const char *mode_text = mode ? env->GetStringUTFChars(mode, nullptr) : nullptr;
@@ -52,8 +70,21 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         p.print_timestamps = false;
         p.print_special = false;
         p.token_timestamps = false;
+        ProgressBridge progress{env, listener, nullptr, -1};
+        if (listener) {
+            jclass cls = env->GetObjectClass(listener);
+            progress.method = env->GetMethodID(cls, "onProgress", "(ILjava/lang/String;)V");
+            env->DeleteLocalRef(cls);
+            p.progress_callback = whisper_progress;
+            p.progress_callback_user_data = &progress;
+        }
         p.language = (lang && std::string(lang) != "auto" && std::string(lang) != "") ? lang : "auto";
         if (mode_text && std::string(mode_text) == "song") p.initial_prompt = "Transcribe the sung lyrics accurately. Preserve the original words and language.";
+        if (listener && progress.method) {
+            jstring stage = env->NewStringUTF("Mulai analisis AI");
+            env->CallVoidMethod(listener, progress.method, 15, stage);
+            env->DeleteLocalRef(stage);
+        }
         const int rc = whisper_full(ctx, p, samples, n);
         if (rc != 0) {
             result = "{\"error\":\"Transkripsi gagal diproses\"}";
