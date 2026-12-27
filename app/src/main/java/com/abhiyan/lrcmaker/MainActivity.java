@@ -84,7 +84,6 @@ public class MainActivity extends Activity {
     private File modelFile() { return new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), MODEL); }
 
     private String modelStatus() {
-        if (modelFile().exists() && modelFile().length() > 10_000_000) return "ready";
         if (downloadId > 0) {
             DownloadManager.Query q = new DownloadManager.Query().setFilterById(downloadId);
             try (Cursor c = dm.query(q)) {
@@ -92,10 +91,14 @@ public class MainActivity extends Activity {
                     int status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
                     if (status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_PAUSED) return "downloading";
                     if (status == DownloadManager.STATUS_FAILED) return "failed";
+                    if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                        return modelFile().exists() && modelFile().length() > 10_000_000 ? "ready" : "failed";
+                    }
                 }
             }
         }
-        return "missing";
+        // After an app update/restart, the completed model is reused from the same app-private path.
+        return modelFile().exists() && modelFile().length() > 10_000_000 ? "ready" : "missing";
     }
 
     private String downloadProgressJson() {
