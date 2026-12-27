@@ -25,6 +25,7 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> chooser;
     private String pending;
     private Uri selectedAudio;
+    private volatile String info = "{}";
     private DownloadManager dm;
     private long downloadId = -1;
 
@@ -77,6 +78,19 @@ public class MainActivity extends Activity {
         return "missing";
     }
 
+    private void readInfo(Uri uri) {
+        JSONObject o = new JSONObject();
+        MediaMetadataRetriever m = new MediaMetadataRetriever();
+        try {
+            m.setDataSource(this, uri);
+            o.put("title", m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE));
+            o.put("artist", m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST));
+            o.put("album", m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM));
+        } catch (Exception ignored) {
+        } finally { try { m.release(); } catch (Exception ignored) {} }
+        info = o.toString();
+    }
+
     private void sendJs(String js) {
         if (web != null) web.post(() -> web.evaluateJavascript(js, null));
     }
@@ -85,6 +99,7 @@ public class MainActivity extends Activity {
         Uri uri = res == RESULT_OK && data != null ? data.getData() : null;
         if (req == PICK && chooser != null) {
             selectedAudio = uri;
+            if (uri != null) readInfo(uri); else info = "{}";
             chooser.onReceiveValue(uri == null ? null : new Uri[]{uri});
             chooser = null;
         } else if (req == SAVE && uri != null && pending != null) {
@@ -100,6 +115,7 @@ public class MainActivity extends Activity {
 
     public class Bridge {
         @JavascriptInterface public String getModelStatus() { return modelStatus(); }
+        @JavascriptInterface public String getInfo() { return info; }
 
         @JavascriptInterface public void downloadModel() {
             runOnUiThread(() -> {
@@ -135,7 +151,7 @@ public class MainActivity extends Activity {
             }
             new Thread(() -> {
                 try {
-                    String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile().getAbsolutePath(), language);
+                    String result = OfflineWhisper.transcribe(MainActivity.this, audio, modelFile().getAbsolutePath(), language, mode);
                     JSONObject data = new JSONObject(result);
                     data.put("mode", mode);
                     sendJs("window.onOfflineResult && window.onOfflineResult(" + data.toString() + ")");
