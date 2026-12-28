@@ -1,5 +1,7 @@
 #include <jni.h>
 #include <string>
+#include <vector>
+#include <cmath>
 #include <algorithm>
 #include <atomic>
 #include <thread>
@@ -77,7 +79,10 @@ static int64_t line_start(struct whisper_context *ctx, int i) {
         const whisper_token_data token = whisper_full_get_token_data(ctx, i, j);
         if (token.id >= whisper_token_eot(ctx) || token.t_dtw < 0) continue;
         for (const unsigned char *c = (const unsigned char *) whisper_full_get_token_text(ctx, i, j); c && *c; ++c) {
-            if (*c >= 0x80 || isalnum(*c)) return token.t_dtw;
+            if (*c >= 0x80 || isalnum(*c)) {
+                const int64_t t0 = whisper_full_get_segment_t0(ctx, i), t1 = whisper_full_get_segment_t1(ctx, i);
+                return token.t_dtw >= t1 - 10 || token.t_dtw < t0 - 100 ? t0 : token.t_dtw;
+            }
         }
     }
     return whisper_full_get_segment_t0(ctx, i);
@@ -130,7 +135,40 @@ struct ProgressBridge {
     jmethodID method;
     jmethodID line;
     int last;
+    int sent;        // segments of the current chunk already shown
+    size_t begin;    // current chunk, in samples
+    size_t length;
+    size_t total;
 };
+
+// First sample of the quietest 0.1 s between 22 s and 29 s, so a chunk rarely ends inside a word.
+static size_t quiet_cut(const float *samples, size_t begin, size_t total) {
+    const size_t rate = 16000, step = rate / 10;
+    if (total - begin <= 30 * rate) return total;
+    size_t best = begin + 29 * rate;
+    float best_energy = -1.0f;
+    for (size_t at = begin + 22 * rate; at + step <= begin + 29 * rate; at += step) {
+        float energy = 0.0f;
+        for (size_t i = at; i < at + step; ++i) energy += samples[i] * samples[i];
+        if (best_energy < 0.0f || energy < best_energy) { best_energy = energy; best = at; }
+    }
+    return best;
+}
+
+// Picks which of two languages this chunk is in.
+static const char *pick_language(struct whisper_context *detector, const float *samples, int count, int threads,
+                                 const std::string &first, const std::string &second) {
+    const int a = whisper_lang_id(first.c_str()), b = whisper_lang_id(second.c_str());
+    std::vector<float> probs(whisper_lang_max_id() + 1, 0.0f);
+    if (a < 0 || b < 0 || whisper_pcm_to_mel(detector, samples, count, threads) != 0 ||
+        whisper_lang_auto_detect(detector, 0, threads, probs.data()) < 0) {
+        diag("deteksi bahasa potongan gagal, memakai %s", first.c_str());
+        return whisper_lang_str(a < 0 ? whisper_lang_id("en") : a);
+    }
+    const int chosen = probs[a] >= probs[b] ? a : b;
+    diag("bahasa potongan: %s (%s=%.2f %s=%.2f)", whisper_lang_str(chosen), first.c_str(), probs[a], second.c_str(), probs[b]);
+    return whisper_lang_str(chosen);
+}
 
 // Sends each recognised line to the screen as soon as its 30 second window is finished.
 static void on_segment(struct whisper_context *ctx, struct whisper_state *, int n_new, void *user_data) {
@@ -138,10 +176,12 @@ static void on_segment(struct whisper_context *ctx, struct whisper_state *, int 
     diag("decoder: +%d segmen, total %d", n_new, total);
     ProgressBridge *bridge = static_cast<ProgressBridge *>(user_data);
     if (!bridge || !bridge->listener || !bridge->line) return;
-    for (int i = std::max(0, total - n_new); i < total; ++i) {
+    // With DTW enabled whisper.cpp repeats this callback with a growing n_new, so count what was sent.
+    for (int i = bridge->sent; i < total; ++i) {
+        bridge->sent = i + 1;
         const char *txt = whisper_full_get_segment_text(ctx, i);
         if (is_sound_label(txt)) continue;
-        const std::string json = line_json(line_start(ctx, i), txt);
+        const std::string json = line_json((int64_t) (bridge->begin / 160) + line_start(ctx, i), txt);
         jbyteArray bytes = bridge->env->NewByteArray((jsize) json.size());
         if (!bytes) return;
         bridge->env->SetByteArrayRegion(bytes, 0, (jsize) json.size(), reinterpret_cast<const jbyte *>(json.data()));
@@ -153,7 +193,8 @@ static void on_segment(struct whisper_context *ctx, struct whisper_state *, int 
 static void whisper_progress(struct whisper_context *, struct whisper_state *, int progress, void * user_data) {
     ProgressBridge *bridge = static_cast<ProgressBridge *>(user_data);
     if (!bridge || !bridge->listener || !bridge->method) return;
-    int mapped = 15 + (std::min(progress, 100) * 85 / 100);
+    const double done = (bridge->begin + bridge->length * (std::min(progress, 100) / 100.0)) / (double) bridge->total;
+    int mapped = 15 + (int) (std::min(done, 1.0) * 85);
     if (mapped < bridge->last) mapped = bridge->last;
     if (mapped == bridge->last) { diag("progress whisper=%d%%", progress); return; }
     diag("progress whisper=%d%%", progress);
@@ -175,7 +216,7 @@ static jbyteArray to_bytes(JNIEnv *env, const std::string &s) {
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         JNIEnv *env, jclass, jstring model_path, jfloatArray audio, jstring language, jstring mode, jobject listener, jstring log_path,
-        jstring lib_dir, jboolean precise_time) {
+        jstring lib_dir, jboolean precise_time, jstring detector_path) {
     const char *log_file = env->GetStringUTFChars(log_path, nullptr);
     g_log = log_file ? fopen(log_file, "a") : nullptr;
     if (log_file) env->ReleaseStringUTFChars(log_path, log_file);
@@ -256,7 +297,7 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
         p.suppress_blank = true;
         p.temperature = 0.0f;
         p.token_timestamps = false;
-        ProgressBridge progress{env, listener, nullptr, nullptr, -1};
+        ProgressBridge progress{env, listener, nullptr, nullptr, -1, 0, 0, (size_t) n, (size_t) n};
         if (listener) {
             jclass cls = env->GetObjectClass(listener);
             progress.method = env->GetMethodID(cls, "onProgress", "(ILjava/lang/String;)V");
@@ -266,6 +307,25 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
             p.progress_callback_user_data = &progress;
         }
         p.language = (lang && std::string(lang) != "auto" && std::string(lang) != "") ? lang : "auto";
+        // "ja+en" means a mixed song: transcribe in chunks and choose the language of each one.
+        const std::string requested = lang ? lang : "";
+        const size_t plus = requested.find('+');
+        const bool mixed = plus != std::string::npos;
+        std::string first_language, second_language;
+        whisper_context *detector = nullptr;
+        if (mixed) {
+            first_language = requested.substr(0, plus);
+            second_language = requested.substr(plus + 1);
+            p.language = "en";
+            const char *small_path = env->GetStringUTFChars(detector_path, nullptr);
+            if (small_path && *small_path) {
+                whisper_context_params small = whisper_context_default_params();
+                small.use_gpu = false;
+                detector = whisper_init_from_file_with_params(small_path, small);
+            }
+            if (small_path) env->ReleaseStringUTFChars(detector_path, small_path);
+            diag(detector ? "deteksi bahasa memakai model Base" : "deteksi bahasa memakai model utama (lebih lambat)");
+        }
         if (listener && progress.method) {
             jstring stage = env->NewStringUTF("Mulai analisis AI");
             env->CallVoidMethod(listener, progress.method, 15, stage);
@@ -281,42 +341,63 @@ Java_com_abhiyan_lrcmaker_OfflineWhisper_transcribeNative(
              (int) n, n / 16000.0, p.n_threads, std::thread::hardware_concurrency(), p.language);
         diag("%s", whisper_print_system_info());
         const auto started = std::chrono::steady_clock::now();
-        const int rc = whisper_full(ctx, p, samples, n);
-        diag("whisper_full selesai: rc=%d, %.1f dtk, segmen=%d", rc,
-             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
-             whisper_full_n_segments(ctx));
+        // A long stretch without words is shown as notes until the next line starts.
+        const char *notes = "\u266a\u266a\u266a";
+        const int64_t audio_end = (int64_t) n / 160;
+        int64_t previous = 0, sung_until = 0, previous_t0 = 0;
+        std::string previous_text;
+        bool first_line = true;
+        int rc = 0;
+        result = "{\"segments\":[";
+        auto add = [&](int64_t t, const char *text) {
+            if (!first_line) result += ",";
+            first_line = false;
+            result += line_json(t, text);
+        };
+        for (size_t begin = 0; begin < (size_t) n && rc == 0 && !g_cancel.load();) {
+            const size_t stop = mixed ? quiet_cut(samples, begin, (size_t) n) : (size_t) n;
+            const int length = (int) (stop - begin);
+            progress.begin = begin;
+            progress.length = (size_t) length;
+            progress.sent = 0;
+            if (mixed) {
+                if (length < 16000) break;
+                p.language = pick_language(detector ? detector : ctx, samples + begin, length, p.n_threads,
+                                           first_language, second_language);
+            }
+            rc = whisper_full(ctx, p, samples + begin, length);
+            const int64_t offset = (int64_t) (begin / 160);
+            for (int i = 0; rc == 0 && i < whisper_full_n_segments(ctx); ++i) {
+                const char *txt = whisper_full_get_segment_text(ctx, i);
+                if (is_sound_label(txt)) continue;
+                const int64_t t0 = offset + whisper_full_get_segment_t0(ctx, i);
+                // The same words again within 1.5 s is a decoder loop, not a second sung line.
+                if (!first_line && previous_text == txt && t0 - previous_t0 < 150) continue;
+                previous_text = txt;
+                previous_t0 = t0;
+                int64_t t = offset + line_start(ctx, i);
+                // Two lines must never share one moment.
+                if (!first_line && t < previous + 30) t = std::max(t0, previous + 50);
+                previous = t;
+                if (first_line && t >= 500) add(0, notes);
+                else if (!first_line && t - sung_until >= 800) add(sung_until, notes);
+                diag("baris %d: t0=%.2f mulai=%.2f akhir=%.2f", i, t0 / 100.0, t / 100.0,
+                     (offset + line_end(ctx, i)) / 100.0);
+                add(t, txt);
+                sung_until = std::max(t, offset + line_end(ctx, i));
+            }
+            begin = stop;
+        }
+        if (!first_line && audio_end - sung_until >= 800) add(sung_until, notes);
+        result += "]}";
+        diag("whisper_full selesai: rc=%d, %.1f dtk", rc,
+             std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
         whisper_print_timings(ctx);
+        if (detector) whisper_free(detector);
         if (g_cancel.load()) {
             result = "{\"error\":\"Proses dibatalkan\"}";
         } else if (rc != 0) {
             result = "{\"error\":\"Transkripsi gagal diproses\"}";
-        } else {
-            const int count = whisper_full_n_segments(ctx);
-            // A long stretch without words is shown as notes until the next line starts.
-            const int64_t audio_end = (int64_t) n / 160;
-            const char *notes = "\u266a\u266a\u266a";
-            result = "{\"segments\":[";
-            int64_t previous = 0, sung_until = 0;
-            bool first_line = true;
-            auto add = [&](int64_t t, const char *text) {
-                if (!first_line) result += ",";
-                first_line = false;
-                result += line_json(t, text);
-            };
-            for (int i = 0; i < count; ++i) {
-                const char *txt = whisper_full_get_segment_text(ctx, i);
-                if (is_sound_label(txt)) continue;
-                const int64_t t = std::max(previous, line_start(ctx, i));
-                previous = t;
-                if (first_line && t >= 500) add(0, notes);
-                else if (!first_line && t - sung_until >= 800) add(sung_until, notes);
-                diag("baris %d: t0=%.2f mulai=%.2f akhir=%.2f", i, whisper_full_get_segment_t0(ctx, i) / 100.0,
-                     t / 100.0, line_end(ctx, i) / 100.0);
-                add(t, txt);
-                sung_until = std::max(t, line_end(ctx, i));
-            }
-            if (!first_line && audio_end - sung_until >= 800) add(sung_until, notes);
-            result += "]}";
         }
         whisper_free(ctx);
     }

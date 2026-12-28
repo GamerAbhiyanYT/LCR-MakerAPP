@@ -20,6 +20,15 @@ public final class OfflineWhisper {
     }
 
     private static volatile boolean cancelled;
+
+    /** Instruction sets the processor reports; decides which engine variant can be used. */
+    private static String cpuFeatures() {
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.FileReader("/proc/cpuinfo"))) {
+            String line;
+            while ((line = in.readLine()) != null) if (line.startsWith("Features")) return line;
+        } catch (Exception ignored) {}
+        return "tidak diketahui";
+    }
     private static native void setCancelNative(boolean cancel);
     private static native void setLoadNative(int threads, int nice);
 
@@ -37,7 +46,8 @@ public final class OfflineWhisper {
     }
 
     private static native byte[] transcribeNative(String modelPath, float[] audio, String language, String mode, ProgressListener listener, String logPath,
-                                                  String libDir, boolean preciseTime);
+                                                  String libDir, boolean preciseTime,
+                                                  String detectorPath);
 
     public static float[] decodeTo16kMono(Context context, Uri uri, ProgressListener listener) throws Exception {
         MediaExtractor extractor = new MediaExtractor();
@@ -125,8 +135,12 @@ public final class OfflineWhisper {
         DiagLog.add(context, "decode audio mulai");
         float[] samples = decodeTo16kMono(context, uri, listener);
         DiagLog.add(context, "decode audio selesai: " + samples.length + " sampel 16 kHz (" + samples.length / 16000 + " dtk)");
+        // Mixed-language mode detects each chunk's language with the small Base model when it is installed.
+        java.io.File base = new java.io.File(new java.io.File(modelPath).getParentFile(), "ggml-base.bin");
+        DiagLog.add(context, "cpu: " + cpuFeatures());
         byte[] result = transcribeNative(modelPath, samples, language, mode, listener, DiagLog.file(context).getAbsolutePath(),
-                context.getApplicationInfo().nativeLibraryDir, preciseTime);
+                context.getApplicationInfo().nativeLibraryDir, preciseTime,
+                base.length() > 140_000_000L ? base.getAbsolutePath() : "");
         return new String(result, java.nio.charset.StandardCharsets.UTF_8);
     }
 }
